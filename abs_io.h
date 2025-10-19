@@ -56,8 +56,8 @@
 #define SSE_AES256                          "AES256"
 #define SSE_AWS_KMS                         "aws:kms"
 
-// Configuration info structure for http_io store
-struct http_io_conf {
+// Configuration info structure for abs_io store
+struct abs_io_conf {
     char                    *accessId;
     char                    *accessKey;
     char                    *iam_token;
@@ -85,7 +85,7 @@ struct http_io_conf {
     const struct comp_alg   *compress_alg;              // compression algorithm, or NULL for none
     void                    *compress_level;            // compression level info
     int                     vhost;                      // use virtual host style URL
-    bitmap_t                *nonzero_bitmap;            // is set to NULL by http_io_create()
+    bitmap_t                *nonzero_bitmap;            // is set to NULL by abs_io_create()
     int                     blockHashPrefix;
     int                     insecure;
     u_int                   block_size;
@@ -100,13 +100,13 @@ struct http_io_conf {
     const char              *sse_key_id;
 };
 
-// Statistics structure for http_io store
-struct http_io_evst {
+// Statistics structure for abs_io store
+struct abs_io_evst {
     u_int               count;                      // number of occurrences
     double              time;                       // total time taken
 };
 
-struct http_io_stats {
+struct abs_io_stats {
 
     // Block stats
     u_int               normal_blocks_read;
@@ -117,10 +117,10 @@ struct http_io_stats {
     u_int               empty_blocks_written;       // only when nonzero_bitmap != NULL
 
     // HTTP transfer stats
-    struct http_io_evst http_heads;                 // total successful
-    struct http_io_evst http_gets;                  // total successful
-    struct http_io_evst http_puts;                  // total successful
-    struct http_io_evst http_deletes;               // total successful
+    struct abs_io_evst http_heads;                 // total successful
+    struct abs_io_evst http_gets;                  // total successful
+    struct abs_io_evst http_puts;                  // total successful
+    struct abs_io_evst http_deletes;               // total successful
     u_int               http_unauthorized;
     u_int               http_forbidden;
     u_int               http_stale;
@@ -150,12 +150,10 @@ struct http_io_stats {
     u_int               out_of_memory_errors;
 };
 
-// http_io.c
-extern struct s3backer_store *http_io_create(struct http_io_conf *config);
-extern void http_io_get_stats(struct s3backer_store *s3b, struct http_io_stats *stats);
-extern void http_io_clear_stats(struct s3backer_store *s3b);
-extern int http_io_parse_block(const char *prefix, s3b_block_t num_blocks,
+// abs_io.c
+extern struct s3backer_store *abs_io_create(struct abs_io_conf *config);
+extern void abs_io_get_stats(struct s3backer_store *s3b, struct abs_io_stats *stats);
+extern void abs_io_clear_stats(struct s3backer_store *s3b);
+extern int abs_io_parse_block(const char *prefix, s3b_block_t num_blocks,
     int blockHashPrefix, const char *name, s3b_block_t *hash_valuep, s3b_block_t *block_nump);
-extern void http_io_format_block_hash(int blockHashPrefix, char *block_hash_buf, size_t bufsiz, s3b_block_t block_num);
-extern int http_io_list_blocks(struct s3backer_store *s3b, block_list_func_t *callback, void *arg);
-
+extern void abs_io_format_block_hash(int blockHashPrefix, char *block_hash_buf, size_t bufsiz, s3b_block_t block_num);

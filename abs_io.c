@@ -35,7 +35,7 @@
  */
 
 #include "s3backer.h"
-#include "http_io.h"
+#include "abs_io.h"
 #include "compress.h"
 #include "util.h"
 
@@ -185,8 +185,8 @@ struct curl_holder {
 };
 
 // Block survey per-thread info
-struct http_io_survey {
-    struct http_io_private      *priv;
+struct abs_io_survey {
+    struct abs_io_private      *priv;
     pthread_t                   thread;
     s3b_block_t                 min_name;
     s3b_block_t                 max_name;
@@ -195,9 +195,9 @@ struct http_io_survey {
 };
 
 // Internal state
-struct http_io_private {
-    struct http_io_conf         *config;
-    struct http_io_stats        stats;
+struct abs_io_private {
+    struct abs_io_conf         *config;
+    struct abs_io_stats        stats;
     LIST_HEAD(, curl_holder)    curls;
     pthread_mutex_t             mutex;
     bitmap_t                    *non_zero;                      // config->nonzero_bitmap is moved to here
@@ -206,7 +206,7 @@ struct http_io_private {
     u_char                      iam_thread_shutdown;            // Flag to the IAM thread telling it to exit
 
     // Block survey info
-    struct http_io_survey       *survey_threads;                // survey threads that are running now, if any
+    struct abs_io_survey       *survey_threads;                // survey threads that are running now, if any
     u_int                       num_survey_threads;             // the number of survey threads that are still alive
     u_int                       num_survey_threads_joinable;    // the number of survey threads not yet joined
     pthread_cond_t              survey_done;                    // indicates last survey thread has finished
@@ -222,7 +222,7 @@ struct http_io_private {
 };
 
 // I/O buffers
-struct http_io_bufs {
+struct abs_io_bufs {
     size_t      rdremain;       // number of bytes left in download buffer
     size_t      wrremain;       // number of bytes left in upload buffer
     char        *rddata;        // download buffer
@@ -230,13 +230,13 @@ struct http_io_bufs {
 };
 
 // I/O state when reading/writing a block
-struct http_io {
+struct abs_io {
 
     // I/O buffers
-    struct http_io_bufs bufs;
+    struct abs_io_bufs bufs;
 
     // Configuration
-    struct http_io_conf *config;                // configuration
+    struct abs_io_conf *config;                // configuration
 
     // XML parser info
     XML_Parser          xml;                    // XML parser
@@ -288,104 +288,104 @@ struct http_io {
 };
 
 // CURL prepper function type - returns 1 on succes, 0 on error
-typedef int http_io_curl_prepper_t(struct http_io_private *const priv, CURL *curl, struct http_io *io);
+typedef int abs_io_curl_prepper_t(struct abs_io_private *const priv, CURL *curl, struct abs_io *io);
 
 // s3backer_store functions
-static int http_io_create_threads(struct s3backer_store *s3b);
-static int http_io_meta_data(struct s3backer_store *s3b, off_t *file_sizep, u_int *block_sizep);
-static int http_io_set_mount_token(struct s3backer_store *s3b, int32_t *old_valuep, int32_t new_value);
-static int http_io_read_block(struct s3backer_store *s3b, s3b_block_t block_num, void *dest,
+static int abs_io_create_threads(struct s3backer_store *s3b);
+static int abs_io_meta_data(struct s3backer_store *s3b, off_t *file_sizep, u_int *block_sizep);
+static int abs_io_set_mount_token(struct s3backer_store *s3b, int32_t *old_valuep, int32_t new_value);
+static int abs_io_read_block(struct s3backer_store *s3b, s3b_block_t block_num, void *dest,
   u_char *actual_etag, const u_char *expect_etag, int strict);
-static int http_io_write_block(struct s3backer_store *s3b, s3b_block_t block_num, const void *src, u_char *etag,
+static int abs_io_write_block(struct s3backer_store *s3b, s3b_block_t block_num, const void *src, u_char *etag,
   check_cancel_t *check_cancel, void *check_cancel_arg);
-static int http_io_flush_blocks(struct s3backer_store *s3b, const s3b_block_t *block_nums, u_int num_blocks, long timeout);
-static int http_io_bulk_zero(struct s3backer_store *const s3b, const s3b_block_t *block_nums, u_int num_blocks);
-static int http_io_survey_non_zero(struct s3backer_store *s3b, block_list_func_t *callback, void *arg);
-static int http_io_shutdown(struct s3backer_store *s3b);
-static void http_io_destroy(struct s3backer_store *s3b);
+static int abs_io_flush_blocks(struct s3backer_store *s3b, const s3b_block_t *block_nums, u_int num_blocks, long timeout);
+static int abs_io_bulk_zero(struct s3backer_store *const s3b, const s3b_block_t *block_nums, u_int num_blocks);
+static int abs_io_survey_non_zero(struct s3backer_store *s3b, block_list_func_t *callback, void *arg);
+static int abs_io_shutdown(struct s3backer_store *s3b);
+static void abs_io_destroy(struct s3backer_store *s3b);
 
 // Other functions
-static http_io_curl_prepper_t http_io_head_prepper;
-static http_io_curl_prepper_t http_io_read_prepper;
-static http_io_curl_prepper_t http_io_write_prepper;
-static http_io_curl_prepper_t http_io_xml_prepper;
-static http_io_curl_prepper_t http_io_iamcreds_token_prepper;
-static http_io_curl_prepper_t http_io_iamcreds_prepper;
+static abs_io_curl_prepper_t abs_io_head_prepper;
+static abs_io_curl_prepper_t abs_io_read_prepper;
+static abs_io_curl_prepper_t abs_io_write_prepper;
+static abs_io_curl_prepper_t abs_io_xml_prepper;
+static abs_io_curl_prepper_t abs_io_iamcreds_token_prepper;
+static abs_io_curl_prepper_t abs_io_iamcreds_prepper;
 
 // S3 REST API functions
-static void http_io_get_block_url(char *buf, size_t bufsiz, struct http_io_conf *config, s3b_block_t block_num);
-static void http_io_get_mount_token_file_url(char *buf, size_t bufsiz, struct http_io_conf *config);
-static int http_io_add_auth(struct http_io_private *priv, struct http_io *io, time_t now, const void *payload, size_t plen);
-static int http_io_add_auth2(struct http_io_private *priv, struct http_io *io, time_t now, const void *payload, size_t plen);
-static int http_io_add_auth4(struct http_io_private *priv, struct http_io *io, time_t now, const void *payload, size_t plen);
+static void abs_io_get_block_url(char *buf, size_t bufsiz, struct abs_io_conf *config, s3b_block_t block_num);
+static void abs_io_get_mount_token_file_url(char *buf, size_t bufsiz, struct abs_io_conf *config);
+static int abs_io_add_auth(struct abs_io_private *priv, struct abs_io *io, time_t now, const void *payload, size_t plen);
+static int abs_io_add_auth2(struct abs_io_private *priv, struct abs_io *io, time_t now, const void *payload, size_t plen);
+static int abs_io_add_auth4(struct abs_io_private *priv, struct abs_io *io, time_t now, const void *payload, size_t plen);
 static size_t url_encode(const char *src, size_t len, char *dst, int buflen, int encode_slash);
 static void digest_url_encoded(EVP_MD_CTX* hash_ctx, const char *data, size_t len, int encode_slash);
 static char *canonicalize_query_string(const char *query, size_t len);
 
 // EC2 IAM thread
 static void *update_iam_credentials_main(void *arg);
-static int update_iam_credentials(struct http_io_private *priv);
-static int update_iam_credentials_with_token(struct http_io_private *const priv, const char *token);
-static char *parse_json_field(struct http_io_private *priv, const char *json, const char *field);
+static int update_iam_credentials(struct abs_io_private *priv);
+static int update_iam_credentials_with_token(struct abs_io_private *const priv, const char *token);
+static char *parse_json_field(struct abs_io_private *priv, const char *json, const char *field);
 
 // Block survey functions
-static int http_io_list_blocks_range(struct http_io_private *priv,
+static int abs_io_list_blocks_range(struct abs_io_private *priv,
     s3b_block_t min, s3b_block_t max, block_list_func_t *callback, void *arg);
-static void *http_io_list_blocks_worker_main(void *arg);
-static void http_io_list_blocks_elem_end(void *arg, const XML_Char *name);
-static block_list_func_t http_io_list_blocks_callback;
-static void http_io_wait_for_survey_threads_to_exit(struct http_io_private *const priv);
+static void *abs_io_list_blocks_worker_main(void *arg);
+static void abs_io_list_blocks_elem_end(void *arg, const XML_Char *name);
+static block_list_func_t abs_io_list_blocks_callback;
+static void abs_io_wait_for_survey_threads_to_exit(struct abs_io_private *const priv);
 
 // Bulk delete
-static void http_io_bulk_delete_elem_end(void *arg, const XML_Char *name);
+static void abs_io_bulk_delete_elem_end(void *arg, const XML_Char *name);
 
 // XML query functions
-static int http_io_xml_io_init(struct http_io_private *const priv, struct http_io *io, const char *method, char *url);
-static int http_io_xml_io_exec(struct http_io_private *const priv, struct http_io *io,
+static int abs_io_xml_io_init(struct abs_io_private *const priv, struct abs_io *io, const char *method, char *url);
+static int abs_io_xml_io_exec(struct abs_io_private *const priv, struct abs_io *io,
     void (*end_handler)(void *arg, const XML_Char *name));
-static void http_io_xml_io_destroy(struct http_io_private *const priv, struct http_io *io);
-static size_t http_io_curl_xml_reader(const void *ptr, size_t size, size_t nmemb, void *stream);
-static void http_io_xml_elem_start(void *arg, const XML_Char *name, const XML_Char **atts);
-static void http_io_xml_text(void *arg, const XML_Char *s, int len);
+static void abs_io_xml_io_destroy(struct abs_io_private *const priv, struct abs_io *io);
+static size_t abs_io_curl_xml_reader(const void *ptr, size_t size, size_t nmemb, void *stream);
+static void abs_io_xml_elem_start(void *arg, const XML_Char *name, const XML_Char **atts);
+static void abs_io_xml_text(void *arg, const XML_Char *s, int len);
 
 // HTTP and curl functions
-static int http_io_perform_io(struct http_io_private *priv, struct http_io *io, http_io_curl_prepper_t *prepper);
-static size_t http_io_curl_reader(const void *ptr, size_t size, size_t nmemb, void *stream);
-static size_t http_io_curl_writer(void *ptr, size_t size, size_t nmemb, void *stream);
-static size_t http_io_curl_header(void *ptr, size_t size, size_t nmemb, void *stream);
-static int http_io_add_header(struct http_io_private *priv, struct http_io *io, const char *fmt, ...)
+static int abs_io_perform_io(struct abs_io_private *priv, struct abs_io *io, abs_io_curl_prepper_t *prepper);
+static size_t abs_io_curl_reader(const void *ptr, size_t size, size_t nmemb, void *stream);
+static size_t abs_io_curl_writer(void *ptr, size_t size, size_t nmemb, void *stream);
+static size_t abs_io_curl_header(void *ptr, size_t size, size_t nmemb, void *stream);
+static int abs_io_add_header(struct abs_io_private *priv, struct abs_io *io, const char *fmt, ...)
     __attribute__ ((__format__ (__printf__, 3, 4)));
-static int http_io_add_data_and_auth_headers(struct http_io_private *priv, struct http_io *io);
-static CURL *http_io_acquire_curl(struct http_io_private *priv, struct http_io *io);
-static int http_io_safe_to_cache_curl_handle(CURLcode curl_code, long http_code);
-static void http_io_release_curl(struct http_io_private *priv, CURL **curlp, int may_cache);
-static int http_io_reader_error_check(struct http_io *const io, const void *ptr, size_t len);
-static void http_io_free_error_payload(struct http_io *const io);
-static void http_io_log_error_payload(struct http_io *const io);
-static int http_io_sockopt_callback(void *clientp, curl_socket_t curlfd, curlsocktype purpose);
+static int abs_io_add_data_and_auth_headers(struct abs_io_private *priv, struct abs_io *io);
+static CURL *abs_io_acquire_curl(struct abs_io_private *priv, struct abs_io *io);
+static int abs_io_safe_to_cache_curl_handle(CURLcode curl_code, long http_code);
+static void abs_io_release_curl(struct abs_io_private *priv, CURL **curlp, int may_cache);
+static int abs_io_reader_error_check(struct abs_io *const io, const void *ptr, size_t len);
+static void abs_io_free_error_payload(struct abs_io *const io);
+static void abs_io_log_error_payload(struct abs_io *const io);
+static int abs_io_sockopt_callback(void *clientp, curl_socket_t curlfd, curlsocktype purpose);
 
 // Misc
-static void http_io_openssl_locker(int mode, int i, const char *file, int line);
-static u_long http_io_openssl_ider(void);
-static void http_io_base64_encode(char *buf, size_t bufsiz, const void *data, size_t len);
-static u_int http_io_crypt(struct http_io_private *priv,
+static void abs_io_openssl_locker(int mode, int i, const char *file, int line);
+static u_long abs_io_openssl_ider(void);
+static void abs_io_base64_encode(char *buf, size_t bufsiz, const void *data, size_t len);
+static u_int abs_io_crypt(struct abs_io_private *priv,
     s3b_block_t block_num, int enc, const u_char *src, u_int len, u_char *dst, u_int dmax);
-static void http_io_authsig(struct http_io_private *priv, s3b_block_t block_num, const u_char *src, u_int len, u_char *hmac);
-static void update_hmac_from_header(struct hmac_ctx *ctx, struct http_io *io,
+static void abs_io_authsig(struct abs_io_private *priv, s3b_block_t block_num, const u_char *src, u_int len, u_char *hmac);
+static void update_hmac_from_header(struct hmac_ctx *ctx, struct abs_io *io,
   const char *name, int value_only, char *sigbuf, size_t sigbuflen);
-static s3b_block_t http_io_block_hash_prefix(s3b_block_t block_num);
-static int http_io_parse_hex(const char *str, u_char *buf, u_int nbytes);
-static int http_io_parse_hex_block_num(const char *string, s3b_block_t *block_nump);
-static void http_io_prhex(char *buf, const u_char *data, size_t len);
-static int http_io_header_name_sort(const void *ptr1, const void *ptr2);
-static int http_io_parse_header(struct http_io *io, const char *input,
+static s3b_block_t abs_io_block_hash_prefix(s3b_block_t block_num);
+static int abs_io_parse_hex(const char *str, u_char *buf, u_int nbytes);
+static int abs_io_parse_hex_block_num(const char *string, s3b_block_t *block_nump);
+static void abs_io_prhex(char *buf, const u_char *data, size_t len);
+static int abs_io_header_name_sort(const void *ptr1, const void *ptr2);
+static int abs_io_parse_header(struct abs_io *io, const char *input,
     const char *header, int num_conversions, const char *fmt, ...);
-static void http_io_init_io(struct http_io_private *priv, struct http_io *io, const char *method, const char *url);
-static void http_io_curl_header_reset(struct http_io *const io);
-static int http_io_verify_etag_provided(struct http_io *io);
-static int http_io_curl_setopt_long(struct http_io_private *priv, CURL *curl, CURLoption option, long value);
-static int http_io_curl_setopt_ptr(struct http_io_private *priv, CURL *curl, CURLoption option, const void *ptr);
-static int http_io_curl_setopt_off(struct http_io_private *priv, CURL *curl, CURLoption option, curl_off_t offset);
+static void abs_io_init_io(struct abs_io_private *priv, struct abs_io *io, const char *method, const char *url);
+static void abs_io_curl_header_reset(struct abs_io *const io);
+static int abs_io_verify_etag_provided(struct abs_io *io);
+static int abs_io_curl_setopt_long(struct abs_io_private *priv, CURL *curl, CURLoption option, long value);
+static int abs_io_curl_setopt_ptr(struct abs_io_private *priv, CURL *curl, CURLoption option, const void *ptr);
+static int abs_io_curl_setopt_off(struct abs_io_private *priv, CURL *curl, CURLoption option, curl_off_t offset);
 
 // Internal variables
 static pthread_mutex_t *openssl_locks;
@@ -399,17 +399,17 @@ static u_char zero_hmac[SHA_DIGEST_LENGTH];
  * On error, returns NULL and sets `errno'.
  */
 struct s3backer_store *
-http_io_create(struct http_io_conf *config)
+abs_io_create(struct abs_io_conf *config)
 {
     struct s3backer_store *s3b;
-    struct http_io_private *priv;
+    struct abs_io_private *priv;
     struct curl_holder *holder;
     int nlocks;
     int r;
 
     // Sanity check: we can really only handle one instance
     if (openssl_locks != NULL) {
-        (*config->log)(LOG_ERR, "http_io_create() called twice");
+        (*config->log)(LOG_ERR, "abs_io_create() called twice");
         r = EALREADY;
         goto fail0;
     }
@@ -419,16 +419,16 @@ http_io_create(struct http_io_conf *config)
         r = errno;
         goto fail0;
     }
-    s3b->create_threads = http_io_create_threads;
-    s3b->meta_data = http_io_meta_data;
-    s3b->set_mount_token = http_io_set_mount_token;
-    s3b->read_block = http_io_read_block;
-    s3b->write_block = http_io_write_block;
-    s3b->bulk_zero = http_io_bulk_zero;
-    s3b->flush_blocks = http_io_flush_blocks;
-    s3b->survey_non_zero = http_io_survey_non_zero;
-    s3b->shutdown = http_io_shutdown;
-    s3b->destroy = http_io_destroy;
+    s3b->create_threads = abs_io_create_threads;
+    s3b->meta_data = abs_io_meta_data;
+    s3b->set_mount_token = abs_io_set_mount_token;
+    s3b->read_block = abs_io_read_block;
+    s3b->write_block = abs_io_write_block;
+    s3b->bulk_zero = abs_io_bulk_zero;
+    s3b->flush_blocks = abs_io_flush_blocks;
+    s3b->survey_non_zero = abs_io_survey_non_zero;
+    s3b->shutdown = abs_io_shutdown;
+    s3b->destroy = abs_io_destroy;
     if ((priv = calloc(1, sizeof(*priv))) == NULL) {
         r = errno;
         goto fail1;
@@ -452,16 +452,16 @@ http_io_create(struct http_io_conf *config)
         if ((r = pthread_mutex_init(&openssl_locks[nlocks], NULL)) != 0)
             goto fail5;
     }
-    CRYPTO_set_locking_callback(http_io_openssl_locker);
-    CRYPTO_set_id_callback(http_io_openssl_ider);
+    CRYPTO_set_locking_callback(abs_io_openssl_locker);
+    CRYPTO_set_id_callback(abs_io_openssl_ider);
     if ((priv->hmac = hmac_engine_create()) == NULL) {
         r = errno;
         goto fail5;
     }
 
     // Avoid GCC unused-function warnings
-    (void)http_io_openssl_locker;
-    (void)http_io_openssl_ider;
+    (void)abs_io_openssl_locker;
+    (void)abs_io_openssl_ider;
 
     // Initialize encryption
     if (config->encryption != NULL) {
@@ -521,8 +521,8 @@ http_io_create(struct http_io_conf *config)
     {
         char keybuf[priv->keylen * 2 + 1];
         char ivkeybuf[priv->keylen * 2 + 1];
-        http_io_prhex(keybuf, priv->key, priv->keylen);
-        http_io_prhex(ivkeybuf, priv->ivkey, priv->keylen);
+        abs_io_prhex(keybuf, priv->key, priv->keylen);
+        abs_io_prhex(ivkeybuf, priv->ivkey, priv->keylen);
         (*config->log)(LOG_DEBUG, "ENCRYPTION INIT: cipher=\"%s\" pass=\"%s\" salt=\"%s\" key=0x%s ivkey=0x%s", config->encryption, config->password, saltbuf, keybuf, ivkeybuf);
     }
 #endif
@@ -568,7 +568,7 @@ fail2:
 fail1:
     free(s3b);
 fail0:
-    (*config->log)(LOG_ERR, "http_io creation failed: %s", strerror(r));
+    (*config->log)(LOG_ERR, "abs_io creation failed: %s", strerror(r));
     errno = r;
     return NULL;
 }
@@ -577,9 +577,9 @@ fail0:
  * Destructor
  */
 static void
-http_io_destroy(struct s3backer_store *const s3b)
+abs_io_destroy(struct s3backer_store *const s3b)
 {
-    struct http_io_private *const priv = s3b->data;
+    struct abs_io_private *const priv = s3b->data;
     struct curl_holder *holder;
 
     // Clean up openssl
@@ -608,10 +608,10 @@ http_io_destroy(struct s3backer_store *const s3b)
 }
 
 static int
-http_io_shutdown(struct s3backer_store *const s3b)
+abs_io_shutdown(struct s3backer_store *const s3b)
 {
-    struct http_io_private *const priv = s3b->data;
-    struct http_io_conf *const config = priv->config;
+    struct abs_io_private *const priv = s3b->data;
+    struct abs_io_conf *const config = priv->config;
     int r;
 
     // Signal survey threads to stop
@@ -640,7 +640,7 @@ http_io_shutdown(struct s3backer_store *const s3b)
     }
 
     // Wait for block survey threads to exit, if any
-    http_io_wait_for_survey_threads_to_exit(priv);
+    abs_io_wait_for_survey_threads_to_exit(priv);
 
     // Unlock mutex
     CHECK_RETURN(pthread_mutex_unlock(&priv->mutex));
@@ -650,9 +650,9 @@ http_io_shutdown(struct s3backer_store *const s3b)
 }
 
 void
-http_io_get_stats(struct s3backer_store *s3b, struct http_io_stats *stats)
+abs_io_get_stats(struct s3backer_store *s3b, struct abs_io_stats *stats)
 {
-    struct http_io_private *const priv = s3b->data;
+    struct abs_io_private *const priv = s3b->data;
 
     pthread_mutex_lock(&priv->mutex);
     memcpy(stats, &priv->stats, sizeof(*stats));
@@ -660,9 +660,9 @@ http_io_get_stats(struct s3backer_store *s3b, struct http_io_stats *stats)
 }
 
 void
-http_io_clear_stats(struct s3backer_store *s3b)
+abs_io_clear_stats(struct s3backer_store *s3b)
 {
-    struct http_io_private *const priv = s3b->data;
+    struct abs_io_private *const priv = s3b->data;
 
     pthread_mutex_lock(&priv->mutex);
     memset(&priv->stats, 0, sizeof(priv->stats));
@@ -670,16 +670,16 @@ http_io_clear_stats(struct s3backer_store *s3b)
 }
 
 static int
-http_io_flush_blocks(struct s3backer_store *s3b, const s3b_block_t *block_nums, u_int num_blocks, long timeout)
+abs_io_flush_blocks(struct s3backer_store *s3b, const s3b_block_t *block_nums, u_int num_blocks, long timeout)
 {
     return 0;                           // we are stateless, so there's nothing to flush
 }
 
 static int
-http_io_survey_non_zero(struct s3backer_store *s3b, block_list_func_t *callback, void *arg)
+abs_io_survey_non_zero(struct s3backer_store *s3b, block_list_func_t *callback, void *arg)
 {
-    struct http_io_private *const priv = s3b->data;
-    struct http_io_conf *const config = priv->config;
+    struct abs_io_private *const priv = s3b->data;
+    struct abs_io_conf *const config = priv->config;
     const int max_threads = config->list_blocks_threads;
     s3b_block_t last_possible_name;
     int r = 0;
@@ -707,7 +707,7 @@ http_io_survey_non_zero(struct s3backer_store *s3b, block_list_func_t *callback,
     priv->survey_error = 0;
     while (priv->num_survey_threads < max_threads) {
         const int thread_index = priv->num_survey_threads;
-        struct http_io_survey *const survey = &priv->survey_threads[thread_index];
+        struct abs_io_survey *const survey = &priv->survey_threads[thread_index];
 
         // Configure this thread
         survey->priv = priv;
@@ -729,7 +729,7 @@ http_io_survey_non_zero(struct s3backer_store *s3b, block_list_func_t *callback,
         }
 
         // Start this thread
-        if ((r = pthread_create(&survey->thread, NULL, http_io_list_blocks_worker_main, survey)) != 0) {
+        if ((r = pthread_create(&survey->thread, NULL, abs_io_list_blocks_worker_main, survey)) != 0) {
             (*config->log)(LOG_ERR, "pthread_create: %s", strerror(r));
             priv->abort_survey = 1;
             break;
@@ -739,7 +739,7 @@ http_io_survey_non_zero(struct s3backer_store *s3b, block_list_func_t *callback,
     priv->num_survey_threads_joinable = priv->num_survey_threads;
 
     // Wait for survey threads to finish
-    http_io_wait_for_survey_threads_to_exit(priv);
+    abs_io_wait_for_survey_threads_to_exit(priv);
     if (r == 0)
         r = priv->survey_error;
 
@@ -751,9 +751,9 @@ done:
 
 // This assumes the mutex is locked
 static void
-http_io_wait_for_survey_threads_to_exit(struct http_io_private *const priv)
+abs_io_wait_for_survey_threads_to_exit(struct abs_io_private *const priv)
 {
-    struct http_io_conf *const config = priv->config;
+    struct abs_io_conf *const config = priv->config;
     int r;
 
     // Wait for all survey threads to finish
@@ -772,15 +772,15 @@ http_io_wait_for_survey_threads_to_exit(struct http_io_private *const priv)
 }
 
 static void *
-http_io_list_blocks_worker_main(void *arg)
+abs_io_list_blocks_worker_main(void *arg)
 {
-    struct http_io_survey *const info = arg;
-    struct http_io_private *const priv = info->priv;
+    struct abs_io_survey *const info = arg;
+    struct abs_io_private *const priv = info->priv;
     int r = 0;
 
     // Scan my range (if non-empty)
     if (info->min_name <= info->max_name)
-        r = http_io_list_blocks_range(priv, info->min_name, info->max_name, http_io_list_blocks_callback, info);
+        r = abs_io_list_blocks_range(priv, info->min_name, info->max_name, abs_io_list_blocks_callback, info);
 
     // Finish up
     pthread_mutex_lock(&priv->mutex);
@@ -793,9 +793,9 @@ http_io_list_blocks_worker_main(void *arg)
 }
 
 static int
-http_io_list_blocks_callback(void *arg, const s3b_block_t *block_nums, u_int num_blocks)
+abs_io_list_blocks_callback(void *arg, const s3b_block_t *block_nums, u_int num_blocks)
 {
-    struct http_io_survey *const info = arg;
+    struct abs_io_survey *const info = arg;
 
     if (info->priv->abort_survey)
         return ECANCELED;
@@ -809,16 +809,16 @@ http_io_list_blocks_callback(void *arg, const s3b_block_t *block_nums, u_int num
 // not necessarily the block number; these are different things when "--blockHashPrefix" is used, otherwise they are the same.
 //
 static int
-http_io_list_blocks_range(struct http_io_private *priv, s3b_block_t min, s3b_block_t max, block_list_func_t *callback, void *arg)
+abs_io_list_blocks_range(struct abs_io_private *priv, s3b_block_t min, s3b_block_t max, block_list_func_t *callback, void *arg)
 {
-    struct http_io_conf *const config = priv->config;
+    struct abs_io_conf *const config = priv->config;
     char last_possible_path[strlen(config->prefix) + S3B_BLOCK_NUM_DIGITS + 1];
     s3b_block_t block_list[LIST_BLOCKS_CHUNK];
-    struct http_io io;
+    struct abs_io io;
     int r;
 
     // Initialize XML query
-    if ((r = http_io_xml_io_init(priv, &io, HTTP_GET, NULL)) != 0)              // "url" is set below
+    if ((r = abs_io_xml_io_init(priv, &io, HTTP_GET, NULL)) != 0)              // "url" is set below
         return r;
     io.block_list = block_list;
     io.min_name = min;
@@ -859,7 +859,7 @@ http_io_list_blocks_range(struct http_io_private *priv, s3b_block_t min, s3b_blo
         (*config->log)(LOG_DEBUG, "list: querying range [%0*jx, %0*jx] starting after \"%s\"",
             S3B_BLOCK_NUM_DIGITS, (uintmax_t)min, S3B_BLOCK_NUM_DIGITS, (uintmax_t)max, io.start_after);
 #endif
-        if ((r = http_io_xml_io_exec(priv, &io, http_io_list_blocks_elem_end)) != 0)
+        if ((r = abs_io_xml_io_exec(priv, &io, abs_io_list_blocks_elem_end)) != 0)
             break;
 
         // Invoke callback with the blocks we found
@@ -876,45 +876,45 @@ http_io_list_blocks_range(struct http_io_private *priv, s3b_block_t min, s3b_blo
 
 done:
     // Done
-    http_io_xml_io_destroy(priv, &io);
+    abs_io_xml_io_destroy(priv, &io);
     free(io.start_after);
     return r;
 }
 
 static int
-http_io_xml_prepper(struct http_io_private *const priv, CURL *curl, struct http_io *io)
+abs_io_xml_prepper(struct abs_io_private *const priv, CURL *curl, struct abs_io *io)
 {
     memset(&io->bufs, 0, sizeof(io->bufs));
-    if (http_io_add_data_and_auth_headers(priv, io) != 0)
+    if (abs_io_add_data_and_auth_headers(priv, io) != 0)
         return 0;
     if (io->src != NULL) {
         io->bufs.wrdata = io->src;
         io->bufs.wrremain = io->buf_size;
-        if (!http_io_curl_setopt_ptr(priv, curl, CURLOPT_READFUNCTION, http_io_curl_writer)
-          || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_READDATA, io)
-          || !http_io_curl_setopt_long(priv, curl, CURLOPT_UPLOAD, 1)
-          || !http_io_curl_setopt_long(priv, curl, CURLOPT_POST, 1)
-          || !http_io_curl_setopt_off(priv, curl, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)io->buf_size))
+        if (!abs_io_curl_setopt_ptr(priv, curl, CURLOPT_READFUNCTION, abs_io_curl_writer)
+          || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_READDATA, io)
+          || !abs_io_curl_setopt_long(priv, curl, CURLOPT_UPLOAD, 1)
+          || !abs_io_curl_setopt_long(priv, curl, CURLOPT_POST, 1)
+          || !abs_io_curl_setopt_off(priv, curl, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)io->buf_size))
             return 0;
     }
-    if (!http_io_curl_setopt_ptr(priv, curl, CURLOPT_WRITEFUNCTION, http_io_curl_xml_reader)
-      || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_WRITEDATA, io)
-      || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_HTTPHEADER, io->headers)
-      || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_ACCEPT_ENCODING, "")
-      || !http_io_curl_setopt_long(priv, curl, CURLOPT_HTTP_CONTENT_DECODING, 1))
+    if (!abs_io_curl_setopt_ptr(priv, curl, CURLOPT_WRITEFUNCTION, abs_io_curl_xml_reader)
+      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_WRITEDATA, io)
+      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_HTTPHEADER, io->headers)
+      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_ACCEPT_ENCODING, "")
+      || !abs_io_curl_setopt_long(priv, curl, CURLOPT_HTTP_CONTENT_DECODING, 1))
         return 0;
-    http_io_curl_header_reset(io);
+    abs_io_curl_header_reset(io);
     return 1;
 }
 
 static size_t
-http_io_curl_xml_reader(const void *ptr, size_t size, size_t nmemb, void *stream)
+abs_io_curl_xml_reader(const void *ptr, size_t size, size_t nmemb, void *stream)
 {
-    struct http_io *const io = (struct http_io *)stream;
+    struct abs_io *const io = (struct abs_io *)stream;
     size_t total = size * nmemb;
 
     // Check for error payload
-    if (http_io_reader_error_check(io, ptr, total))
+    if (abs_io_reader_error_check(io, ptr, total))
         return total;
 
     // If we are in an error state, just bail
@@ -933,9 +933,9 @@ http_io_curl_xml_reader(const void *ptr, size_t size, size_t nmemb, void *stream
 }
 
 static void
-http_io_xml_elem_start(void *arg, const XML_Char *name, const XML_Char **atts)
+abs_io_xml_elem_start(void *arg, const XML_Char *name, const XML_Char **atts)
 {
-    struct http_io *const io = (struct http_io *)arg;
+    struct abs_io *const io = (struct abs_io *)arg;
     const size_t plen = strlen(io->xml_path);
     char *newbuf;
 
@@ -963,10 +963,10 @@ http_io_xml_elem_start(void *arg, const XML_Char *name, const XML_Char **atts)
 }
 
 static void
-http_io_list_blocks_elem_end(void *arg, const XML_Char *name)
+abs_io_list_blocks_elem_end(void *arg, const XML_Char *name)
 {
-    struct http_io *const io = (struct http_io *)arg;
-    struct http_io_conf *const config = io->config;
+    struct abs_io *const io = (struct abs_io *)arg;
+    struct abs_io_conf *const config = io->config;
 
     // If we are in an error state, just bail
     if (io->xml_error != XML_ERROR_NONE || io->handler_error != 0)
@@ -992,7 +992,7 @@ http_io_list_blocks_elem_end(void *arg, const XML_Char *name)
 #endif
 
         // Attempt to parse key as a block's object name and add to list if successful
-        if (http_io_parse_block(config->prefix, config->num_blocks,
+        if (abs_io_parse_block(config->prefix, config->num_blocks,
           config->blockHashPrefix, io->xml_text, &hash_value, &block_num) == 0) {
 #if DEBUG_BLOCK_LIST
             (*config->log)(LOG_DEBUG, "list: parsed key=\"%s\" -> hash=%0*jx block=%0*jx",
@@ -1032,10 +1032,10 @@ done:
 }
 
 static void
-http_io_xml_text(void *arg, const XML_Char *s, int len)
+abs_io_xml_text(void *arg, const XML_Char *s, int len)
 {
-    struct http_io *const io = (struct http_io *)arg;
-    struct http_io_conf *const config = io->config;
+    struct abs_io *const io = (struct abs_io *)arg;
+    struct abs_io_conf *const config = io->config;
     size_t current_len;
     char *new_buf;
 
@@ -1063,7 +1063,7 @@ http_io_xml_text(void *arg, const XML_Char *s, int len)
  * Also returns the hash value, if any, in *hash_valuep; if not using block hash prefix then *hash_valuep = *block_nump.
  */
 int
-http_io_parse_block(const char *prefix, s3b_block_t num_blocks, int blockHashPrefix,
+abs_io_parse_block(const char *prefix, s3b_block_t num_blocks, int blockHashPrefix,
     const char *name, s3b_block_t *hash_valuep, s3b_block_t *block_nump)
 {
     const size_t plen = strlen(prefix);
@@ -1077,7 +1077,7 @@ http_io_parse_block(const char *prefix, s3b_block_t num_blocks, int blockHashPre
 
     // Parse block hash prefix followed by BLOCK_HASH_PREFIX_SEPARATOR (if so configured)
     if (blockHashPrefix) {
-        if (http_io_parse_hex_block_num(name, &hash_value) == -1)
+        if (abs_io_parse_hex_block_num(name, &hash_value) == -1)
             return -1;
         name += S3B_BLOCK_NUM_DIGITS;
         if (strncmp(name, BLOCK_HASH_PREFIX_SEPARATOR, strlen(BLOCK_HASH_PREFIX_SEPARATOR)) != 0)
@@ -1086,7 +1086,7 @@ http_io_parse_block(const char *prefix, s3b_block_t num_blocks, int blockHashPre
     }
 
     // Parse block number
-    if (http_io_parse_hex_block_num(name, &block_num) == -1)
+    if (abs_io_parse_hex_block_num(name, &block_num) == -1)
         return -1;
     name += S3B_BLOCK_NUM_DIGITS;
     if (*name != '\0' || block_num >= num_blocks)
@@ -1095,7 +1095,7 @@ http_io_parse_block(const char *prefix, s3b_block_t num_blocks, int blockHashPre
     // Verify hash matches what's expected
     if (!blockHashPrefix)
         hash_value = block_num;
-    else if (hash_value != http_io_block_hash_prefix(block_num))
+    else if (hash_value != abs_io_block_hash_prefix(block_num))
         return -1;
 
     // Done
@@ -1110,7 +1110,7 @@ http_io_parse_block(const char *prefix, s3b_block_t num_blocks, int blockHashPre
  * Returns zero on success, -1 on failure.
  */
 static int
-http_io_parse_hex_block_num(const char *string, s3b_block_t *valuep)
+abs_io_parse_hex_block_num(const char *string, s3b_block_t *valuep)
 {
     s3b_block_t value = 0;
     int i;
@@ -1140,12 +1140,12 @@ http_io_parse_hex_block_num(const char *string, s3b_block_t *valuep)
  * Ref: https://crypto.stackexchange.com/questions/16219/cryptographic-hash-function-for-32-bit-length-input-keys
  */
 void
-http_io_format_block_hash(int blockHashPrefix, char *buf, size_t bufsiz, s3b_block_t block_num)
+abs_io_format_block_hash(int blockHashPrefix, char *buf, size_t bufsiz, s3b_block_t block_num)
 {
     assert(bufsiz >= S3B_BLOCK_NUM_DIGITS + strlen(BLOCK_HASH_PREFIX_SEPARATOR) + 1);
     if (blockHashPrefix) {
         snvprintf(buf, bufsiz, "%0*jx%s",
-          S3B_BLOCK_NUM_DIGITS, (uintmax_t)http_io_block_hash_prefix(block_num), BLOCK_HASH_PREFIX_SEPARATOR);
+          S3B_BLOCK_NUM_DIGITS, (uintmax_t)abs_io_block_hash_prefix(block_num), BLOCK_HASH_PREFIX_SEPARATOR);
     } else
         *buf = '\0';
 }
@@ -1157,7 +1157,7 @@ http_io_format_block_hash(int blockHashPrefix, char *buf, size_t bufsiz, s3b_blo
  * Ref: https://crypto.stackexchange.com/questions/16219/cryptographic-hash-function-for-32-bit-length-input-keys
  */
 s3b_block_t
-http_io_block_hash_prefix(s3b_block_t block_num)
+abs_io_block_hash_prefix(s3b_block_t block_num)
 {
     s3b_block_t hash;
     int n;
@@ -1169,10 +1169,10 @@ http_io_block_hash_prefix(s3b_block_t block_num)
 }
 
 static int
-http_io_create_threads(struct s3backer_store *s3b)
+abs_io_create_threads(struct s3backer_store *s3b)
 {
-    struct http_io_private *const priv = s3b->data;
-    struct http_io_conf *const config = priv->config;
+    struct abs_io_private *const priv = s3b->data;
+    struct abs_io_conf *const config = priv->config;
     int r = 0;
 
     // Start IAM updater thread if appropriate
@@ -1191,22 +1191,22 @@ http_io_create_threads(struct s3backer_store *s3b)
 }
 
 static int
-http_io_meta_data(struct s3backer_store *s3b, off_t *file_sizep, u_int *block_sizep)
+abs_io_meta_data(struct s3backer_store *s3b, off_t *file_sizep, u_int *block_sizep)
 {
-    struct http_io_private *const priv = s3b->data;
-    struct http_io_conf *const config = priv->config;
+    struct abs_io_private *const priv = s3b->data;
+    struct abs_io_conf *const config = priv->config;
     char urlbuf[URL_BUF_SIZE(config)];
-    struct http_io io;
+    struct abs_io io;
     int r;
 
     // Initialize I/O info
-    http_io_init_io(priv, &io, HTTP_HEAD, urlbuf);
+    abs_io_init_io(priv, &io, HTTP_HEAD, urlbuf);
 
     // Construct URL for the first block
-    http_io_get_block_url(urlbuf, sizeof(urlbuf), config, 0);
+    abs_io_get_block_url(urlbuf, sizeof(urlbuf), config, 0);
 
     // Perform operation
-    if ((r = http_io_perform_io(priv, &io, http_io_head_prepper)) != 0)
+    if ((r = abs_io_perform_io(priv, &io, abs_io_head_prepper)) != 0)
         goto done;
 
     // Extract filesystem sizing information
@@ -1224,43 +1224,43 @@ done:
 }
 
 static int
-http_io_head_prepper(struct http_io_private *const priv, CURL *curl, struct http_io *io)
+abs_io_head_prepper(struct abs_io_private *const priv, CURL *curl, struct abs_io *io)
 {
     memset(&io->bufs, 0, sizeof(io->bufs));
-    if (http_io_add_data_and_auth_headers(priv, io) != 0)
+    if (abs_io_add_data_and_auth_headers(priv, io) != 0)
         return 0;
-    if (!http_io_curl_setopt_long(priv, curl, CURLOPT_NOBODY, 1)
-      || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_WRITEFUNCTION, http_io_curl_reader)
-      || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_WRITEDATA, io)
-      || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_HEADERFUNCTION, http_io_curl_header)
-      || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_HEADERDATA, io)
-      || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_HTTPHEADER, io->headers))
+    if (!abs_io_curl_setopt_long(priv, curl, CURLOPT_NOBODY, 1)
+      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_WRITEFUNCTION, abs_io_curl_reader)
+      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_WRITEDATA, io)
+      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_HEADERFUNCTION, abs_io_curl_header)
+      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_HEADERDATA, io)
+      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_HTTPHEADER, io->headers))
         return 0;
-    http_io_curl_header_reset(io);
+    abs_io_curl_header_reset(io);
     return 1;
 }
 
 static int
-http_io_set_mount_token(struct s3backer_store *s3b, int32_t *old_valuep, int32_t new_value)
+abs_io_set_mount_token(struct s3backer_store *s3b, int32_t *old_valuep, int32_t new_value)
 {
-    struct http_io_private *const priv = s3b->data;
-    struct http_io_conf *const config = priv->config;
+    struct abs_io_private *const priv = s3b->data;
+    struct abs_io_conf *const config = priv->config;
     char urlbuf[URL_BUF_SIZE(config) + sizeof(MOUNT_TOKEN_FILE)];
     const time_t now = time(NULL);
-    struct http_io io;
+    struct abs_io io;
     int r = 0;
 
     // Initialize I/O info
-    http_io_init_io(priv, &io, HTTP_HEAD, urlbuf);
+    abs_io_init_io(priv, &io, HTTP_HEAD, urlbuf);
 
     // Construct URL for the mount token file
-    http_io_get_mount_token_file_url(urlbuf, sizeof(urlbuf), config);
+    abs_io_get_mount_token_file_url(urlbuf, sizeof(urlbuf), config);
 
     // Get old value
     if (old_valuep != NULL) {
 
         // See if object exists
-        switch ((r = http_io_perform_io(priv, &io, http_io_head_prepper))) {
+        switch ((r = abs_io_perform_io(priv, &io, abs_io_head_prepper))) {
         case ENOENT:
             *old_valuep = 0;
             r = 0;
@@ -1283,7 +1283,7 @@ http_io_set_mount_token(struct s3backer_store *s3b, int32_t *old_valuep, int32_t
 
         // Reset I/O info
         curl_slist_free_all(io.headers);
-        http_io_init_io(priv, &io, new_value != 0 ? HTTP_PUT : HTTP_DELETE, urlbuf);
+        abs_io_init_io(priv, &io, new_value != 0 ? HTTP_PUT : HTTP_DELETE, urlbuf);
 
         // To set the flag PUT some content containing current date
         if (new_value != 0) {
@@ -1297,33 +1297,33 @@ http_io_set_mount_token(struct s3backer_store *s3b, int32_t *old_valuep, int32_t
             io.buf_size = strlen(content);
 
             // Add Content-Type header
-            http_io_add_header(priv, &io, "%s: %s", CTYPE_HEADER, MOUNT_TOKEN_FILE_MIME_TYPE);
+            abs_io_add_header(priv, &io, "%s: %s", CTYPE_HEADER, MOUNT_TOKEN_FILE_MIME_TYPE);
 
             // Add Content-MD5 header
             md5_quick(content, strlen(content), md5);
-            http_io_base64_encode(md5buf, sizeof(md5buf), md5, MD5_DIGEST_LENGTH);
-            http_io_add_header(priv, &io, "%s: %s", MD5_HEADER, md5buf);
+            abs_io_base64_encode(md5buf, sizeof(md5buf), md5, MD5_DIGEST_LENGTH);
+            abs_io_add_header(priv, &io, "%s: %s", MD5_HEADER, md5buf);
 
             // Add Mount-Token header
-            http_io_add_header(priv, &io, "%s: %08x", MOUNT_TOKEN_HEADER, (int)new_value);
+            abs_io_add_header(priv, &io, "%s: %08x", MOUNT_TOKEN_HEADER, (int)new_value);
 
             // Add ACL header
-            http_io_add_header(priv, &io, "%s: %s", ACL_HEADER, config->accessType);
+            abs_io_add_header(priv, &io, "%s: %s", ACL_HEADER, config->accessType);
         }
 
         // Add Server Side Encryption header(s) (if needed)
         if (config->sse != NULL && new_value != 0) {
-            http_io_add_header(priv, &io, "%s: %s", SSE_HEADER, config->sse);
+            abs_io_add_header(priv, &io, "%s: %s", SSE_HEADER, config->sse);
             if (strcmp(config->sse, SSE_AWS_KMS) == 0)
-                http_io_add_header(priv, &io, "%s: %s", SSE_KEY_ID_HEADER, config->sse_key_id);
+                abs_io_add_header(priv, &io, "%s: %s", SSE_KEY_ID_HEADER, config->sse_key_id);
         }
 
         // Add storage class header (if needed)
         if (config->storage_class != NULL)
-            http_io_add_header(priv, &io, "%s: %s", STORAGE_CLASS_HEADER, config->storage_class);
+            abs_io_add_header(priv, &io, "%s: %s", STORAGE_CLASS_HEADER, config->storage_class);
 
         // Perform operation to set or clear mount token
-        r = http_io_perform_io(priv, &io, http_io_write_prepper);
+        r = abs_io_perform_io(priv, &io, abs_io_write_prepper);
     }
 
 done:
@@ -1333,28 +1333,28 @@ done:
 }
 
 static int
-update_iam_credentials(struct http_io_private *const priv)
+update_iam_credentials(struct abs_io_private *const priv)
 {
-    struct http_io_conf *const config = priv->config;
+    struct abs_io_conf *const config = priv->config;
 
     // If using IMDSv2, get an auth token first
     if (config->ec2iam_imdsv2) {
-        struct http_io io;
+        struct abs_io io;
         char tokenbuf[1024];
         size_t buflen;
         int r;
 
         // Initialize I/O info
-        http_io_init_io(priv, &io, HTTP_PUT, EC2_IAM_TOKEN_REQ_URL);
+        abs_io_init_io(priv, &io, HTTP_PUT, EC2_IAM_TOKEN_REQ_URL);
         io.dest = tokenbuf;
         io.buf_size = sizeof(tokenbuf);
 
         // Add TTL header
-        http_io_add_header(priv, &io, "%s: %d", EC2_IAM_TOKEN_REQ_TTL_HEADER, EC2_IAM_TOKEN_REQ_TTL_SECONDS);
+        abs_io_add_header(priv, &io, "%s: %d", EC2_IAM_TOKEN_REQ_TTL_HEADER, EC2_IAM_TOKEN_REQ_TTL_SECONDS);
 
         // Perform operation
         (*config->log)(LOG_INFO, "acquiring EC2 IAM IMDSv2 auth token from %s", io.url);
-        if ((r = http_io_perform_io(priv, &io, http_io_iamcreds_token_prepper)) != 0) {
+        if ((r = abs_io_perform_io(priv, &io, abs_io_iamcreds_token_prepper)) != 0) {
             (*config->log)(LOG_ERR, "failed to acquire EC2 IAM IMDSv2 auth token from %s: %s", io.url, strerror(r));
             return r;
         }
@@ -1378,11 +1378,11 @@ update_iam_credentials(struct http_io_private *const priv)
 }
 
 static int
-update_iam_credentials_with_token(struct http_io_private *const priv, const char *token)
+update_iam_credentials_with_token(struct abs_io_private *const priv, const char *token)
 {
-    struct http_io_conf *const config = priv->config;
+    struct abs_io_conf *const config = priv->config;
     char *urlbuf;
-    struct http_io io;
+    struct abs_io io;
     char buf[2048] = { '\0' };
     char *access_id = NULL;
     char *access_key = NULL;
@@ -1398,17 +1398,17 @@ update_iam_credentials_with_token(struct http_io_private *const priv, const char
     }
 
     // Initialize I/O info
-    http_io_init_io(priv, &io, HTTP_GET, urlbuf);
+    abs_io_init_io(priv, &io, HTTP_GET, urlbuf);
     io.dest = buf;
     io.buf_size = sizeof(buf);
 
     // Add token header, if any
     if (token != NULL)
-        http_io_add_header(priv, &io, "%s: %s", EC2_IAM_META_DATA_TOKEN_HEADER, token);
+        abs_io_add_header(priv, &io, "%s: %s", EC2_IAM_META_DATA_TOKEN_HEADER, token);
 
     // Perform operation
     (*config->log)(LOG_INFO, "acquiring EC2 IAM credentials from %s", io.url);
-    if ((r = http_io_perform_io(priv, &io, http_io_iamcreds_prepper)) != 0) {
+    if ((r = abs_io_perform_io(priv, &io, abs_io_iamcreds_prepper)) != 0) {
         switch (r) {
         case ENOENT:
             (*config->log)(LOG_ERR, "EC2 IAM credentials \"%s\" not found", config->ec2iam_role);
@@ -1455,22 +1455,22 @@ update_iam_credentials_with_token(struct http_io_private *const priv, const char
 }
 
 static int
-http_io_iamcreds_token_prepper(struct http_io_private *const priv, CURL *curl, struct http_io *io)
+abs_io_iamcreds_token_prepper(struct abs_io_private *const priv, CURL *curl, struct abs_io *io)
 {
     memset(&io->bufs, 0, sizeof(io->bufs));
     io->bufs.rdremain = io->buf_size;
     io->bufs.rddata = io->dest;
     io->bufs.wrremain = 0;                  // We do a "PUT" but we don't actually send anything
     io->bufs.wrdata = NULL;
-    if (!http_io_curl_setopt_ptr(priv, curl, CURLOPT_READFUNCTION, http_io_curl_writer)
-      || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_READDATA, io)
-      || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_WRITEFUNCTION, http_io_curl_reader)
-      || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_WRITEDATA, io)
-      || !http_io_curl_setopt_off(priv, curl, CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)io->buf_size)
-      || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_CUSTOMREQUEST, io->method)
-      || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_HTTPHEADER, io->headers)
-      || !http_io_curl_setopt_long(priv, curl, CURLOPT_UPLOAD, 1)
-      || !http_io_curl_setopt_off(priv, curl, CURLOPT_INFILESIZE_LARGE, (curl_off_t)0))
+    if (!abs_io_curl_setopt_ptr(priv, curl, CURLOPT_READFUNCTION, abs_io_curl_writer)
+      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_READDATA, io)
+      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_WRITEFUNCTION, abs_io_curl_reader)
+      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_WRITEDATA, io)
+      || !abs_io_curl_setopt_off(priv, curl, CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)io->buf_size)
+      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_CUSTOMREQUEST, io->method)
+      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_HTTPHEADER, io->headers)
+      || !abs_io_curl_setopt_long(priv, curl, CURLOPT_UPLOAD, 1)
+      || !abs_io_curl_setopt_off(priv, curl, CURLOPT_INFILESIZE_LARGE, (curl_off_t)0))
         return 0;
     return 1;
 }
@@ -1478,7 +1478,7 @@ http_io_iamcreds_token_prepper(struct http_io_private *const priv, CURL *curl, s
 static void *
 update_iam_credentials_main(void *arg)
 {
-    struct http_io_private *const priv = arg;
+    struct abs_io_private *const priv = arg;
 
     while (!priv->iam_thread_shutdown) {
 
@@ -1498,9 +1498,9 @@ update_iam_credentials_main(void *arg)
 }
 
 static char *
-parse_json_field(struct http_io_private *priv, const char *json, const char *field)
+parse_json_field(struct abs_io_private *priv, const char *json, const char *field)
 {
-    struct http_io_conf *const config = priv->config;
+    struct abs_io_conf *const config = priv->config;
     regmatch_t match[2];
     regex_t regex;
     char buf[128];
@@ -1537,31 +1537,31 @@ parse_json_field(struct http_io_private *priv, const char *json, const char *fie
 }
 
 static int
-http_io_iamcreds_prepper(struct http_io_private *const priv, CURL *curl, struct http_io *io)
+abs_io_iamcreds_prepper(struct abs_io_private *const priv, CURL *curl, struct abs_io *io)
 {
     memset(&io->bufs, 0, sizeof(io->bufs));
     io->bufs.rdremain = io->buf_size;
     io->bufs.rddata = io->dest;
-    if (!http_io_curl_setopt_ptr(priv, curl, CURLOPT_WRITEFUNCTION, http_io_curl_reader)
-      || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_WRITEDATA, io)
-      || !http_io_curl_setopt_off(priv, curl, CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)io->buf_size)
-      || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_HTTPHEADER, io->headers)
-      || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_ACCEPT_ENCODING, "")
-      || !http_io_curl_setopt_long(priv, curl, CURLOPT_HTTP_CONTENT_DECODING, 0))
+    if (!abs_io_curl_setopt_ptr(priv, curl, CURLOPT_WRITEFUNCTION, abs_io_curl_reader)
+      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_WRITEDATA, io)
+      || !abs_io_curl_setopt_off(priv, curl, CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)io->buf_size)
+      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_HTTPHEADER, io->headers)
+      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_ACCEPT_ENCODING, "")
+      || !abs_io_curl_setopt_long(priv, curl, CURLOPT_HTTP_CONTENT_DECODING, 0))
         return 0;
     return 1;
 }
 
 static int
-http_io_read_block(struct s3backer_store *const s3b, s3b_block_t block_num, void *dest,
+abs_io_read_block(struct s3backer_store *const s3b, s3b_block_t block_num, void *dest,
   u_char *actual_etag, const u_char *expect_etag, int strict)
 {
-    struct http_io_private *const priv = s3b->data;
-    struct http_io_conf *const config = priv->config;
+    struct abs_io_private *const priv = s3b->data;
+    struct abs_io_conf *const config = priv->config;
     char urlbuf[URL_BUF_SIZE(config)];
     char accept_encoding[128];
     int encrypted = 0;
-    struct http_io io;
+    struct abs_io io;
     u_int did_read;
     char *layer;
     int i;
@@ -1586,7 +1586,7 @@ http_io_read_block(struct s3backer_store *const s3b, s3b_block_t block_num, void
     }
 
     // Initialize I/O info
-    http_io_init_io(priv, &io, HTTP_GET, urlbuf);
+    abs_io_init_io(priv, &io, HTTP_GET, urlbuf);
     io.block_num = block_num;
 
     // Allocate a buffer in case compressed and/or encrypted data is larger
@@ -1600,7 +1600,7 @@ http_io_read_block(struct s3backer_store *const s3b, s3b_block_t block_num, void
     }
 
     // Construct URL for this block
-    http_io_get_block_url(urlbuf, sizeof(urlbuf), config, block_num);
+    abs_io_get_block_url(urlbuf, sizeof(urlbuf), config, block_num);
 
     // Add If-Match or If-None-Match header as required
     if (expect_etag != NULL && memcmp(expect_etag, zero_etag, MD5_DIGEST_LENGTH) != 0) {
@@ -1613,8 +1613,8 @@ http_io_read_block(struct s3backer_store *const s3b, s3b_block_t block_num, void
             header = IF_NONE_MATCH_HEADER;
             io.expect_304 = 1;
         }
-        http_io_prhex(etagbuf, expect_etag, MD5_DIGEST_LENGTH);
-        http_io_add_header(priv, &io, "%s: \"%s\"", header, etagbuf);
+        abs_io_prhex(etagbuf, expect_etag, MD5_DIGEST_LENGTH);
+        abs_io_add_header(priv, &io, "%s: \"%s\"", header, etagbuf);
     }
 
     // Set Accept-Encoding header
@@ -1633,14 +1633,14 @@ http_io_read_block(struct s3backer_store *const s3b, s3b_block_t block_num, void
           "%s-%s", CONTENT_ENCODING_ENCRYPT, config->encryption);
     }
     if (*accept_encoding != '\0')
-        http_io_add_header(priv, &io, "%s: %s", ACCEPT_ENCODING_HEADER, accept_encoding);
+        abs_io_add_header(priv, &io, "%s: %s", ACCEPT_ENCODING_HEADER, accept_encoding);
 
     // Perform operation
-    r = http_io_perform_io(priv, &io, http_io_read_prepper);
+    r = abs_io_perform_io(priv, &io, abs_io_read_prepper);
 
     // Verify an ETag was provided by server if caller wants it
     if (r == 0 && actual_etag != NULL)
-        r = http_io_verify_etag_provided(&io);
+        r = abs_io_verify_etag_provided(&io);
 
     // Determine how many bytes we read
     did_read = io.buf_size - io.bufs.rdremain;
@@ -1695,7 +1695,7 @@ http_io_read_block(struct s3backer_store *const s3b, s3b_block_t block_num, void
                 r = EIO;
                 break;
             }
-            http_io_authsig(priv, block_num, io.dest, did_read, hmac);
+            abs_io_authsig(priv, block_num, io.dest, did_read, hmac);
             if (memcmp(io.hmac, hmac, sizeof(hmac)) != 0) {
                 (*config->log)(LOG_ERR, "block %0*jx has an incorrect signature (did you provide the right password?)",
                   S3B_BLOCK_NUM_DIGITS, (uintmax_t)block_num);
@@ -1715,7 +1715,7 @@ http_io_read_block(struct s3backer_store *const s3b, s3b_block_t block_num, void
             }
 
             // Decrypt the block
-            did_read = http_io_crypt(priv, block_num, 0, io.dest, did_read, buf, decrypt_buflen);
+            did_read = abs_io_crypt(priv, block_num, 0, io.dest, did_read, buf, decrypt_buflen);
             memcpy(io.dest, buf, did_read);
             free(buf);
 
@@ -1840,23 +1840,23 @@ bad_encoding:
 }
 
 static int
-http_io_read_prepper(struct http_io_private *const priv, CURL *curl, struct http_io *io)
+abs_io_read_prepper(struct abs_io_private *const priv, CURL *curl, struct abs_io *io)
 {
     memset(&io->bufs, 0, sizeof(io->bufs));
-    if (http_io_add_data_and_auth_headers(priv, io) != 0)
+    if (abs_io_add_data_and_auth_headers(priv, io) != 0)
         return 0;
     io->bufs.rdremain = io->buf_size;
     io->bufs.rddata = io->dest;
-    if (!http_io_curl_setopt_ptr(priv, curl, CURLOPT_WRITEFUNCTION, http_io_curl_reader)
-      || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_WRITEDATA, io)
-      || !http_io_curl_setopt_off(priv, curl, CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)io->buf_size)
-      || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_HTTPHEADER, io->headers)
-      || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_HEADERFUNCTION, http_io_curl_header)
-      || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_HEADERDATA, io)
-      || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_ACCEPT_ENCODING, "")
-      || !http_io_curl_setopt_long(priv, curl, CURLOPT_HTTP_CONTENT_DECODING, 0))
+    if (!abs_io_curl_setopt_ptr(priv, curl, CURLOPT_WRITEFUNCTION, abs_io_curl_reader)
+      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_WRITEDATA, io)
+      || !abs_io_curl_setopt_off(priv, curl, CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)io->buf_size)
+      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_HTTPHEADER, io->headers)
+      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_HEADERFUNCTION, abs_io_curl_header)
+      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_HEADERDATA, io)
+      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_ACCEPT_ENCODING, "")
+      || !abs_io_curl_setopt_long(priv, curl, CURLOPT_HTTP_CONTENT_DECODING, 0))
         return 0;
-    http_io_curl_header_reset(io);
+    abs_io_curl_header_reset(io);
     return 1;
 }
 
@@ -1864,17 +1864,17 @@ http_io_read_prepper(struct http_io_private *const priv, CURL *curl, struct http
  * Write block if src != NULL, otherwise delete block.
  */
 static int
-http_io_write_block(struct s3backer_store *const s3b, s3b_block_t block_num, const void *src, u_char *caller_etag,
+abs_io_write_block(struct s3backer_store *const s3b, s3b_block_t block_num, const void *src, u_char *caller_etag,
   check_cancel_t *check_cancel, void *check_cancel_arg)
 {
-    struct http_io_private *const priv = s3b->data;
-    struct http_io_conf *const config = priv->config;
+    struct abs_io_private *const priv = s3b->data;
+    struct abs_io_conf *const config = priv->config;
     char urlbuf[URL_BUF_SIZE(config)];
     char hmacbuf[SHA_DIGEST_LENGTH * 2 + 1];
     u_char hmac[SHA_DIGEST_LENGTH];
     u_char md5[MD5_DIGEST_LENGTH];
     void *encoded_buf = NULL;
-    struct http_io io;
+    struct abs_io io;
     int compressed = 0;
     int encrypted = 0;
     int r;
@@ -1904,7 +1904,7 @@ http_io_write_block(struct s3backer_store *const s3b, s3b_block_t block_num, con
     }
 
     // Initialize I/O info
-    http_io_init_io(priv, &io, src != NULL ? HTTP_PUT : HTTP_DELETE, urlbuf);
+    abs_io_init_io(priv, &io, src != NULL ? HTTP_PUT : HTTP_DELETE, urlbuf);
     io.src = src;
     io.buf_size = config->block_size;
     io.block_num = block_num;
@@ -1950,11 +1950,11 @@ http_io_write_block(struct s3backer_store *const s3b, s3b_block_t block_num, con
         }
 
         // Encrypt the block
-        encrypt_len = http_io_crypt(priv, block_num, 1, io.src, io.buf_size, encrypt_buf, encrypt_buflen);
+        encrypt_len = abs_io_crypt(priv, block_num, 1, io.src, io.buf_size, encrypt_buf, encrypt_buflen);
 
         // Compute block signature
-        http_io_authsig(priv, block_num, encrypt_buf, encrypt_len, hmac);
-        http_io_prhex(hmacbuf, hmac, SHA_DIGEST_LENGTH);
+        abs_io_authsig(priv, block_num, encrypt_buf, encrypt_len, hmac);
+        abs_io_prhex(hmacbuf, hmac, SHA_DIGEST_LENGTH);
 
         // Update POST data
         io.src = encrypt_buf;
@@ -1975,7 +1975,7 @@ http_io_write_block(struct s3backer_store *const s3b, s3b_block_t block_num, con
             snvprintf(ebuf + strlen(ebuf), sizeof(ebuf) - strlen(ebuf), "%s%s-%s",
               compressed ? ", " : "", CONTENT_ENCODING_ENCRYPT, config->encryption);
         }
-        http_io_add_header(priv, &io, "%s", ebuf);
+        abs_io_add_header(priv, &io, "%s", ebuf);
     }
 
     // Compute MD5 checksum
@@ -1985,51 +1985,51 @@ http_io_write_block(struct s3backer_store *const s3b, s3b_block_t block_num, con
         memset(md5, 0, MD5_DIGEST_LENGTH);
 
     // Construct URL for this block
-    http_io_get_block_url(urlbuf, sizeof(urlbuf), config, block_num);
+    abs_io_get_block_url(urlbuf, sizeof(urlbuf), config, block_num);
 
     // Add PUT-only headers
     if (src != NULL) {
         char md5buf[(MD5_DIGEST_LENGTH * 4) / 3 + 4];
 
         // Add Content-Type header
-        http_io_add_header(priv, &io, "%s: %s", CTYPE_HEADER, CONTENT_TYPE);
+        abs_io_add_header(priv, &io, "%s: %s", CTYPE_HEADER, CONTENT_TYPE);
 
         // Add Content-MD5 header
-        http_io_base64_encode(md5buf, sizeof(md5buf), md5, MD5_DIGEST_LENGTH);
-        http_io_add_header(priv, &io, "%s: %s", MD5_HEADER, md5buf);
+        abs_io_base64_encode(md5buf, sizeof(md5buf), md5, MD5_DIGEST_LENGTH);
+        abs_io_add_header(priv, &io, "%s: %s", MD5_HEADER, md5buf);
     }
 
     // Add ACL header (PUT only)
     if (src != NULL)
-        http_io_add_header(priv, &io, "%s: %s", ACL_HEADER, config->accessType);
+        abs_io_add_header(priv, &io, "%s: %s", ACL_HEADER, config->accessType);
 
     // Add file size meta-data to zero'th block
     if (src != NULL && block_num == 0) {
-        http_io_add_header(priv, &io, "%s: %u", BLOCK_SIZE_HEADER, config->block_size);
-        http_io_add_header(priv, &io, "%s: %ju", FILE_SIZE_HEADER, (uintmax_t)config->block_size * (uintmax_t)config->num_blocks);
+        abs_io_add_header(priv, &io, "%s: %u", BLOCK_SIZE_HEADER, config->block_size);
+        abs_io_add_header(priv, &io, "%s: %ju", FILE_SIZE_HEADER, (uintmax_t)config->block_size * (uintmax_t)config->num_blocks);
     }
 
     // Add signature header (if encrypting)
     if (src != NULL && config->encryption != NULL)
-        http_io_add_header(priv, &io, "%s: \"%s\"", HMAC_HEADER, hmacbuf);
+        abs_io_add_header(priv, &io, "%s: \"%s\"", HMAC_HEADER, hmacbuf);
 
     // Add Server Side Encryption header(s) (if needed)
     if (config->sse != NULL && src != NULL) {
-        http_io_add_header(priv, &io, "%s: %s", SSE_HEADER, config->sse);
+        abs_io_add_header(priv, &io, "%s: %s", SSE_HEADER, config->sse);
         if (strcmp(config->sse, SSE_AWS_KMS) == 0)
-            http_io_add_header(priv, &io, "%s: %s", SSE_KEY_ID_HEADER, config->sse_key_id);
+            abs_io_add_header(priv, &io, "%s: %s", SSE_KEY_ID_HEADER, config->sse_key_id);
     }
 
     // Add storage class header (if needed)
     if (config->storage_class != NULL)
-        http_io_add_header(priv, &io, "%s: %s", STORAGE_CLASS_HEADER, config->storage_class);
+        abs_io_add_header(priv, &io, "%s: %s", STORAGE_CLASS_HEADER, config->storage_class);
 
     // Perform operation
-    r = http_io_perform_io(priv, &io, http_io_write_prepper);
+    r = abs_io_perform_io(priv, &io, abs_io_write_prepper);
 
     // Verify ETag was provided by server if we did a PUT and caller wants it
     if (r == 0 && caller_etag != NULL && src != NULL)
-        r = http_io_verify_etag_provided(&io);
+        r = abs_io_verify_etag_provided(&io);
 
     // Report ETag back to caller if requested
     if (r == 0 && caller_etag != NULL)
@@ -2054,7 +2054,7 @@ fail:
 }
 
 static int
-http_io_verify_etag_provided(struct http_io *const io)
+abs_io_verify_etag_provided(struct abs_io *const io)
 {
     if (memcmp(io->etag, zero_etag, MD5_DIGEST_LENGTH) == 0) {
         (*io->config->log)(LOG_ERR, "%s %s: missing %s header in response", io->method, io->url, ETAG_HEADER);
@@ -2064,41 +2064,41 @@ http_io_verify_etag_provided(struct http_io *const io)
 }
 
 static int
-http_io_write_prepper(struct http_io_private *const priv, CURL *curl, struct http_io *io)
+abs_io_write_prepper(struct abs_io_private *const priv, CURL *curl, struct abs_io *io)
 {
     memset(&io->bufs, 0, sizeof(io->bufs));
-    if (http_io_add_data_and_auth_headers(priv, io) != 0)
+    if (abs_io_add_data_and_auth_headers(priv, io) != 0)
         return 0;
     if (io->src != NULL) {
         io->bufs.wrremain = io->buf_size;
         io->bufs.wrdata = io->src;
     }
-    if (!http_io_curl_setopt_ptr(priv, curl, CURLOPT_READFUNCTION, http_io_curl_writer)
-      || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_READDATA, io)
-      || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_WRITEFUNCTION, http_io_curl_reader)
-      || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_WRITEDATA, io)
-      || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_HEADERFUNCTION, http_io_curl_header)
-      || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_HEADERDATA, io)
-      || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_CUSTOMREQUEST, io->method)
-      || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_HTTPHEADER, io->headers))
+    if (!abs_io_curl_setopt_ptr(priv, curl, CURLOPT_READFUNCTION, abs_io_curl_writer)
+      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_READDATA, io)
+      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_WRITEFUNCTION, abs_io_curl_reader)
+      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_WRITEDATA, io)
+      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_HEADERFUNCTION, abs_io_curl_header)
+      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_HEADERDATA, io)
+      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_CUSTOMREQUEST, io->method)
+      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_HTTPHEADER, io->headers))
         return 0;
     if (io->src != NULL) {
-        if (!http_io_curl_setopt_long(priv, curl, CURLOPT_UPLOAD, 1)
-          || !http_io_curl_setopt_off(priv, curl, CURLOPT_INFILESIZE_LARGE, (curl_off_t)io->buf_size))
+        if (!abs_io_curl_setopt_long(priv, curl, CURLOPT_UPLOAD, 1)
+          || !abs_io_curl_setopt_off(priv, curl, CURLOPT_INFILESIZE_LARGE, (curl_off_t)io->buf_size))
             return 0;
     }
-    http_io_curl_header_reset(io);
+    abs_io_curl_header_reset(io);
     return 1;
 }
 
 static int
-http_io_bulk_zero(struct s3backer_store *const s3b, const s3b_block_t *block_nums, u_int num_blocks)
+abs_io_bulk_zero(struct s3backer_store *const s3b, const s3b_block_t *block_nums, u_int num_blocks)
 {
-    struct http_io_private *const priv = s3b->data;
-    struct http_io_conf *const config = priv->config;
+    struct abs_io_private *const priv = s3b->data;
+    struct abs_io_conf *const config = priv->config;
     char urlbuf[URL_BUF_SIZE(config)];
     size_t max_object_name;
-    struct http_io io;
+    struct abs_io io;
     char *buf = NULL;
     int r;
 
@@ -2106,7 +2106,7 @@ http_io_bulk_zero(struct s3backer_store *const s3b, const s3b_block_t *block_num
     snvprintf(urlbuf, sizeof(urlbuf), "%s?delete", config->vhostURL);
 
     // Initialize XML query
-    if ((r = http_io_xml_io_init(priv, &io, HTTP_POST, urlbuf)) != 0)
+    if ((r = abs_io_xml_io_init(priv, &io, HTTP_POST, urlbuf)) != 0)
         return r;
 
     // Calculate the maximum length of one object name
@@ -2146,7 +2146,7 @@ http_io_bulk_zero(struct s3backer_store *const s3b, const s3b_block_t *block_num
             char block_hash_buf[S3B_BLOCK_NUM_DIGITS + strlen(BLOCK_HASH_PREFIX_SEPARATOR) + 1];
             char object_buf[max_object_name + 1];
 
-            http_io_format_block_hash(config->blockHashPrefix, block_hash_buf, sizeof(block_hash_buf), block_num);
+            abs_io_format_block_hash(config->blockHashPrefix, block_hash_buf, sizeof(block_hash_buf), block_num);
             snvprintf(object_buf, sizeof(object_buf), "%s%s%0*jx",
               config->prefix, block_hash_buf, S3B_BLOCK_NUM_DIGITS, (uintmax_t)block_num);
             payload_len += snvprintf(buf + payload_len, max_payload - payload_len, "<%s><%s>%s</%s></%s>",
@@ -2159,7 +2159,7 @@ http_io_bulk_zero(struct s3backer_store *const s3b, const s3b_block_t *block_num
         io.buf_size = payload_len;
 
         // Perform operation
-        if ((r = http_io_xml_io_exec(priv, &io, http_io_bulk_delete_elem_end)) != 0)
+        if ((r = abs_io_xml_io_exec(priv, &io, abs_io_bulk_delete_elem_end)) != 0)
             break;
 
         // Advance
@@ -2168,16 +2168,16 @@ http_io_bulk_zero(struct s3backer_store *const s3b, const s3b_block_t *block_num
     }
 
     // Done
-    http_io_xml_io_destroy(priv, &io);
+    abs_io_xml_io_destroy(priv, &io);
     free(buf);
     return r;
 }
 
 static void
-http_io_bulk_delete_elem_end(void *arg, const XML_Char *name)
+abs_io_bulk_delete_elem_end(void *arg, const XML_Char *name)
 {
-    struct http_io *const io = (struct http_io *)arg;
-    struct http_io_conf *const config = io->config;
+    struct abs_io *const io = (struct abs_io *)arg;
+    struct abs_io_conf *const config = io->config;
     char **copy_ptr = NULL;
 
     // If we are in an error state, just bail
@@ -2220,13 +2220,13 @@ done:
 }
 
 static int
-http_io_xml_io_init(struct http_io_private *const priv, struct http_io *io, const char *method, char *url)
+abs_io_xml_io_init(struct abs_io_private *const priv, struct abs_io *io, const char *method, char *url)
 {
-    struct http_io_conf *const config = priv->config;
+    struct abs_io_conf *const config = priv->config;
     int r;
 
     // Initialize I/O info
-    http_io_init_io(priv, io, method, url);
+    abs_io_init_io(priv, io, method, url);
     io->xml_error = XML_ERROR_NONE;
 
     // Create XML parser
@@ -2260,21 +2260,21 @@ fail:
     }
 
     // Cleanup
-    http_io_xml_io_destroy(priv, io);
+    abs_io_xml_io_destroy(priv, io);
     return r;
 }
 
 static int
-http_io_xml_io_exec(struct http_io_private *const priv, struct http_io *io, void (*end_handler)(void *arg, const XML_Char *name))
+abs_io_xml_io_exec(struct abs_io_private *const priv, struct abs_io *io, void (*end_handler)(void *arg, const XML_Char *name))
 {
-    struct http_io_conf *const config = priv->config;
+    struct abs_io_conf *const config = priv->config;
     int r;
 
     // Reset XML parser state
     XML_ParserReset(io->xml, NULL);
     XML_SetUserData(io->xml, io);
-    XML_SetElementHandler(io->xml, http_io_xml_elem_start, end_handler);
-    XML_SetCharacterDataHandler(io->xml, http_io_xml_text);
+    XML_SetElementHandler(io->xml, abs_io_xml_elem_start, end_handler);
+    XML_SetCharacterDataHandler(io->xml, abs_io_xml_text);
 
     // Add headers for payload (if needed)
     if (io->src != NULL) {
@@ -2283,15 +2283,15 @@ http_io_xml_io_exec(struct http_io_private *const priv, struct http_io *io, void
 
         // Add Content-MD5 header
         md5_quick(io->src, io->buf_size, md5);
-        http_io_base64_encode(md5buf, sizeof(md5buf), md5, MD5_DIGEST_LENGTH);
-        http_io_add_header(priv, io, "%s: %s", MD5_HEADER, md5buf);
+        abs_io_base64_encode(md5buf, sizeof(md5buf), md5, MD5_DIGEST_LENGTH);
+        abs_io_add_header(priv, io, "%s: %s", MD5_HEADER, md5buf);
 
         // Add Content-Type header
-        http_io_add_header(priv, io, "%s: %s", CTYPE_HEADER, "application/xml");
+        abs_io_add_header(priv, io, "%s: %s", CTYPE_HEADER, "application/xml");
     }
 
     // Perform operation
-    r = http_io_perform_io(priv, io, http_io_xml_prepper);
+    r = abs_io_perform_io(priv, io, abs_io_xml_prepper);
 
     // Clean up headers
     curl_slist_free_all(io->headers);
@@ -2324,7 +2324,7 @@ http_io_xml_io_exec(struct http_io_private *const priv, struct http_io *io, void
 }
 
 static void
-http_io_xml_io_destroy(struct http_io_private *const priv, struct http_io *io)
+abs_io_xml_io_destroy(struct abs_io_private *const priv, struct abs_io *io)
 {
     if (io->xml != NULL) {
         XML_ParserFree(io->xml);
@@ -2340,10 +2340,10 @@ http_io_xml_io_destroy(struct http_io_private *const priv, struct http_io *io)
  * Perform HTTP operation.
  */
 static int
-http_io_perform_io(struct http_io_private *priv, struct http_io *io, http_io_curl_prepper_t *prepper)
+abs_io_perform_io(struct abs_io_private *priv, struct abs_io *io, abs_io_curl_prepper_t *prepper)
 {
-    struct http_io_conf *const config = priv->config;
-    struct http_io_bufs obufs;
+    struct abs_io_conf *const config = priv->config;
+    struct abs_io_bufs obufs;
     struct timespec delay;
     CURLcode curl_code;
     int last_error = EIO;
@@ -2379,7 +2379,7 @@ http_io_perform_io(struct http_io_private *priv, struct http_io *io, http_io_cur
         }
 
         // Acquire and initialize CURL instance
-        if ((curl = http_io_acquire_curl(priv, io)) == NULL)
+        if ((curl = abs_io_acquire_curl(priv, io)) == NULL)
             return EIO;
         if (!(*prepper)(priv, curl, io))
             return EIO;
@@ -2424,7 +2424,7 @@ http_io_perform_io(struct http_io_private *priv, struct http_io *io, http_io_cur
             int r = 0;
 
             // Discard any error payload (e.g., 404 Not Found from DELETE)
-            http_io_free_error_payload(io);
+            abs_io_free_error_payload(io);
 
             // Extra debug logging
             if (config->debug)
@@ -2464,15 +2464,15 @@ http_io_perform_io(struct http_io_private *priv, struct http_io *io, http_io_cur
             CHECK_RETURN(pthread_mutex_unlock(&priv->mutex));
 
             // Done
-            http_io_release_curl(priv, &curl, r == 0);
+            abs_io_release_curl(priv, &curl, r == 0);
             return r;
         }
 
         // Determine whether we think it's safe to re-use the curl handle after an error
-        may_cache = http_io_safe_to_cache_curl_handle(curl_code, http_code);
+        may_cache = abs_io_safe_to_cache_curl_handle(curl_code, http_code);
 
         // Free the curl handle (and don't cache it if connection might be broken)
-        http_io_release_curl(priv, &curl, may_cache);
+        abs_io_release_curl(priv, &curl, may_cache);
 
         // Handle errors
         switch (curl_code) {
@@ -2482,7 +2482,7 @@ http_io_perform_io(struct http_io_private *priv, struct http_io *io, http_io_cur
             pthread_mutex_lock(&priv->mutex);
             priv->stats.http_canceled_writes++;
             CHECK_RETURN(pthread_mutex_unlock(&priv->mutex));
-            http_io_free_error_payload(io);
+            abs_io_free_error_payload(io);
             return ECONNABORTED;
         case CURLE_OPERATION_TIMEDOUT:
             (*config->log)(LOG_NOTICE, "operation timeout: %s %s", io->method, io->url);
@@ -2496,14 +2496,14 @@ http_io_perform_io(struct http_io_private *priv, struct http_io *io, http_io_cur
             case HTTP_NOT_FOUND:
                 if (config->debug)
                     (*config->log)(LOG_DEBUG, "rec'd %ld response: %s %s", http_code, io->method, io->url);
-                http_io_free_error_payload(io);
+                abs_io_free_error_payload(io);
                 return ENOENT;
             case HTTP_UNAUTHORIZED:
                 (*config->log)(LOG_ERR, "rec'd %ld response: %s %s", http_code, io->method, io->url);
                 pthread_mutex_lock(&priv->mutex);
                 priv->stats.http_unauthorized++;
                 CHECK_RETURN(pthread_mutex_unlock(&priv->mutex));
-                http_io_log_error_payload(io);
+                abs_io_log_error_payload(io);
                 last_error = EACCES;
                 break;
             case HTTP_FORBIDDEN:
@@ -2511,7 +2511,7 @@ http_io_perform_io(struct http_io_private *priv, struct http_io *io, http_io_cur
                 pthread_mutex_lock(&priv->mutex);
                 priv->stats.http_forbidden++;
                 CHECK_RETURN(pthread_mutex_unlock(&priv->mutex));
-                http_io_log_error_payload(io);
+                abs_io_log_error_payload(io);
                 last_error = EPERM;
                 break;
             case HTTP_PRECONDITION_FAILED:
@@ -2557,7 +2557,7 @@ http_io_perform_io(struct http_io_private *priv, struct http_io *io, http_io_cur
                     break;
                 }
                 CHECK_RETURN(pthread_mutex_unlock(&priv->mutex));
-                http_io_log_error_payload(io);
+                abs_io_log_error_payload(io);
                 last_error = EIO;
                 break;
             }
@@ -2589,7 +2589,7 @@ http_io_perform_io(struct http_io_private *priv, struct http_io *io, http_io_cur
         }
 
         // Free any error payload
-        http_io_free_error_payload(io);
+        abs_io_free_error_payload(io);
 
         // Retry with exponential backoff up to max total pause limit
         if (total_pause >= config->max_retry_pause)
@@ -2619,7 +2619,7 @@ http_io_perform_io(struct http_io_private *priv, struct http_io *io, http_io_cur
  * This should be invoked for every HTTP attempt in order to keep the request timestamp current.
  */
 static int
-http_io_add_data_and_auth_headers(struct http_io_private *priv, struct http_io *io)
+abs_io_add_data_and_auth_headers(struct abs_io_private *priv, struct abs_io *io)
 {
     static const char *const remove_headers[] = {
         AUTH_HEADER,
@@ -2629,7 +2629,7 @@ http_io_add_data_and_auth_headers(struct http_io_private *priv, struct http_io *
         SECURITY_TOKEN_HEADER,
         NULL
     };
-    struct http_io_conf *const config = priv->config;
+    struct abs_io_conf *const config = priv->config;
     struct curl_slist **current_headerp;
     const time_t now = time(NULL);
     char datebuf[DATE_BUF_SIZE];
@@ -2665,16 +2665,16 @@ http_io_add_data_and_auth_headers(struct http_io_private *priv, struct http_io *
     // Add Date header
     if (strcmp(config->authVersion, AUTH_VERSION_AWS2) == 0) {
         strftime(datebuf, sizeof(datebuf), HTTP_DATE_BUF_FMT, gmtime_r(&now, &tm));
-        if ((r = http_io_add_header(priv, io, "%s: %s", HTTP_DATE_HEADER, datebuf)) != 0)
+        if ((r = abs_io_add_header(priv, io, "%s: %s", HTTP_DATE_HEADER, datebuf)) != 0)
             return r;
     } else {
         strftime(datebuf, sizeof(datebuf), AWS_DATE_BUF_FMT, gmtime_r(&now, &tm));
-        if ((r = http_io_add_header(priv, io, "%s: %s", AWS_DATE_HEADER, datebuf)) != 0)
+        if ((r = abs_io_add_header(priv, io, "%s: %s", AWS_DATE_HEADER, datebuf)) != 0)
             return r;
     }
 
     // Add Authorization header
-    if ((r = http_io_add_auth(priv, io, now, io->src, io->src != NULL ? io->buf_size : 0)) != 0)
+    if ((r = abs_io_add_auth(priv, io, now, io->src, io->src != NULL ? io->buf_size : 0)) != 0)
         return r;
 
     // Done
@@ -2687,9 +2687,9 @@ http_io_add_data_and_auth_headers(struct http_io_private *priv, struct http_io *
  * Note: headers must be unique and not wrapped.
  */
 static int
-http_io_add_auth(struct http_io_private *priv, struct http_io *const io, time_t now, const void *payload, size_t plen)
+abs_io_add_auth(struct abs_io_private *priv, struct abs_io *const io, time_t now, const void *payload, size_t plen)
 {
-    const struct http_io_conf *const config = priv->config;
+    const struct abs_io_conf *const config = priv->config;
 
     // Anything to do?
     if (config->accessId == NULL)
@@ -2697,9 +2697,9 @@ http_io_add_auth(struct http_io_private *priv, struct http_io *const io, time_t 
 
     // Which auth version?
     if (strcmp(config->authVersion, AUTH_VERSION_AWS2) == 0)
-        return http_io_add_auth2(priv, io, now, payload, plen);
+        return abs_io_add_auth2(priv, io, now, payload, plen);
     if (strcmp(config->authVersion, AUTH_VERSION_AWS4) == 0)
-        return http_io_add_auth4(priv, io, now, payload, plen);
+        return abs_io_add_auth4(priv, io, now, payload, plen);
 
     // Oops
     return EINVAL;
@@ -2709,9 +2709,9 @@ http_io_add_auth(struct http_io_private *priv, struct http_io *const io, time_t 
  * AWS verison 2 authentication
  */
 static int
-http_io_add_auth2(struct http_io_private *priv, struct http_io *const io, time_t now, const void *payload, size_t plen)
+abs_io_add_auth2(struct abs_io_private *priv, struct abs_io *const io, time_t now, const void *payload, size_t plen)
 {
-    const struct http_io_conf *const config = priv->config;
+    const struct abs_io_conf *const config = priv->config;
     const struct curl_slist *header;
     u_char hmac_result[SHA_DIGEST_LENGTH];
     const char *resource;
@@ -2772,7 +2772,7 @@ http_io_add_auth2(struct http_io_private *priv, struct http_io *const io, time_t
             amz_hdrs[i++] = header->data;
     }
     assert(i == num_amz_hdrs);
-    qsort(amz_hdrs, num_amz_hdrs, sizeof(*amz_hdrs), http_io_header_name_sort);
+    qsort(amz_hdrs, num_amz_hdrs, sizeof(*amz_hdrs), abs_io_header_name_sort);
 
     // Sign x-amz headers (in sorted order)
     for (i = 0; i < num_amz_hdrs; i++)
@@ -2794,17 +2794,17 @@ http_io_add_auth2(struct http_io_private *priv, struct http_io *const io, time_t
     hmac_final(hmac_ctx, hmac_result);
 
     // Base64-encode result
-    http_io_base64_encode(authbuf, sizeof(authbuf), hmac_result, sizeof(hmac_result));
+    abs_io_base64_encode(authbuf, sizeof(authbuf), hmac_result, sizeof(hmac_result));
 
 #if DEBUG_AUTHENTICATION
     (*config->log)(LOG_DEBUG, "auth: string to sign:\n%s", sigbuf);
-    http_io_prhex(hmac_buf, hmac_result, sizeof(hmac_result));
+    abs_io_prhex(hmac_buf, hmac_result, sizeof(hmac_result));
     (*config->log)(LOG_DEBUG, "auth: signature hmac = %s", hmac_buf);
     (*config->log)(LOG_DEBUG, "auth: signature hmac base64 = %s", authbuf);
 #endif
 
     // Add auth header
-    http_io_add_header(priv, io, "%s: AWS %s:%s", AUTH_HEADER, access_id, authbuf);
+    abs_io_add_header(priv, io, "%s: AWS %s:%s", AUTH_HEADER, access_id, authbuf);
 
     // Done
     r = 0;
@@ -2821,9 +2821,9 @@ fail:
  * AWS verison 4 authentication
  */
 static int
-http_io_add_auth4(struct http_io_private *priv, struct http_io *const io, time_t now, const void *payload, size_t plen)
+abs_io_add_auth4(struct abs_io_private *priv, struct abs_io *const io, time_t now, const void *payload, size_t plen)
 {
-    const struct http_io_conf *const config = priv->config;
+    const struct abs_io_conf *const config = priv->config;
     u_char payload_hash[SHA256_DIGEST_LENGTH];
     u_char creq_hash[SHA256_DIGEST_LENGTH];
     u_char hmac_result[SHA256_DIGEST_LENGTH];
@@ -2870,7 +2870,7 @@ http_io_add_auth4(struct http_io_private *priv, struct http_io *const io, time_t
     if (config->iam_token != NULL && (iam_token = strdup(config->iam_token)) == NULL) {
         r = errno;
         CHECK_RETURN(pthread_mutex_unlock(&priv->mutex));
-        (*config->log)(LOG_ERR, "%s: strdup: %s", "http_io_add_auth4", strerror(r));
+        (*config->log)(LOG_ERR, "%s: strdup: %s", "abs_io_add_auth4", strerror(r));
         goto fail;
     }
     CHECK_RETURN(pthread_mutex_unlock(&priv->mutex));
@@ -2902,14 +2902,14 @@ http_io_add_auth4(struct http_io_private *priv, struct http_io *const io, time_t
     if (payload != NULL)
         EVP_DigestUpdate(hash_ctx, payload, plen);
     EVP_DigestFinal_ex(hash_ctx, payload_hash, &payload_hash_len);
-    http_io_prhex(payload_hash_buf, payload_hash, payload_hash_len);
+    abs_io_prhex(payload_hash_buf, payload_hash, payload_hash_len);
 
-    http_io_add_header(priv, io, "%s: %s", CONTENT_SHA256_HEADER, payload_hash_buf);
+    abs_io_add_header(priv, io, "%s: %s", CONTENT_SHA256_HEADER, payload_hash_buf);
 
 /****** Add IAM security token header (if any) ******/
 
     if (iam_token != NULL && *iam_token != '\0') {
-        http_io_add_header(priv, io, "%s: %s", SECURITY_TOKEN_HEADER, iam_token);
+        abs_io_add_header(priv, io, "%s: %s", SECURITY_TOKEN_HEADER, iam_token);
         free(iam_token);
     }
 
@@ -2934,7 +2934,7 @@ http_io_add_auth4(struct http_io_private *priv, struct http_io *const io, time_t
     for (i = 1, hdr = io->headers; hdr != NULL; hdr = hdr->next)
         sorted_hdrs[i++] = hdr->data;
     assert(i == num_sorted_hdrs);
-    qsort(sorted_hdrs, num_sorted_hdrs, sizeof(*sorted_hdrs), http_io_header_name_sort);
+    qsort(sorted_hdrs, num_sorted_hdrs, sizeof(*sorted_hdrs), abs_io_header_name_sort);
 
     // Request method
     EVP_DigestUpdate(hash_ctx, (const u_char *)io->method, strlen(io->method));
@@ -3026,7 +3026,7 @@ http_io_add_auth4(struct http_io_private *priv, struct http_io *const io, time_t
 
     // Get canonical request hash as a string
     EVP_DigestFinal_ex(hash_ctx, creq_hash, &creq_hash_len);
-    http_io_prhex(creq_hash_buf, creq_hash, creq_hash_len);
+    abs_io_prhex(creq_hash_buf, creq_hash, creq_hash_len);
 
 #if DEBUG_AUTHENTICATION
     (*config->log)(LOG_DEBUG, "auth: canonical request:\n%s", sigbuf);
@@ -3046,28 +3046,28 @@ http_io_add_auth4(struct http_io_private *priv, struct http_io *const io, time_t
     hmac_update(hmac_ctx, (const u_char *)datebuf, 8);
     hmac_final(hmac_ctx, hmac_result);
 #if DEBUG_AUTHENTICATION
-    http_io_prhex(hmac_buf, hmac_result, sizeof(hmac_result));
+    abs_io_prhex(hmac_buf, hmac_result, sizeof(hmac_result));
     (*config->log)(LOG_DEBUG, "auth: HMAC[%.8s] = %s", datebuf, hmac_buf);
 #endif
     hmac_reset(hmac_ctx, hmac_result, sizeof(hmac_result));
     hmac_update(hmac_ctx, (const u_char *)config->region, strlen(config->region));
     hmac_final(hmac_ctx, hmac_result);
 #if DEBUG_AUTHENTICATION
-    http_io_prhex(hmac_buf, hmac_result, sizeof(hmac_result));
+    abs_io_prhex(hmac_buf, hmac_result, sizeof(hmac_result));
     (*config->log)(LOG_DEBUG, "auth: HMAC[%s] = %s", config->region, hmac_buf);
 #endif
     hmac_reset(hmac_ctx, hmac_result, sizeof(hmac_result));
     hmac_update(hmac_ctx, (const u_char *)S3_SERVICE_NAME, strlen(S3_SERVICE_NAME));
     hmac_final(hmac_ctx, hmac_result);
 #if DEBUG_AUTHENTICATION
-    http_io_prhex(hmac_buf, hmac_result, sizeof(hmac_result));
+    abs_io_prhex(hmac_buf, hmac_result, sizeof(hmac_result));
     (*config->log)(LOG_DEBUG, "auth: HMAC[%s] = %sn", S3_SERVICE_NAME, hmac_buf);
 #endif
     hmac_reset(hmac_ctx, hmac_result, sizeof(hmac_result));
     hmac_update(hmac_ctx, (const u_char *)SIGNATURE_TERMINATOR, strlen(SIGNATURE_TERMINATOR));
     hmac_final(hmac_ctx, hmac_result);
 #if DEBUG_AUTHENTICATION
-    http_io_prhex(hmac_buf, hmac_result, sizeof(hmac_result));
+    abs_io_prhex(hmac_buf, hmac_result, sizeof(hmac_result));
     (*config->log)(LOG_DEBUG, "auth: HMAC[%s] = %s", SIGNATURE_TERMINATOR, hmac_buf);
 #endif
 
@@ -3104,7 +3104,7 @@ http_io_add_auth4(struct http_io_private *priv, struct http_io *const io, time_t
     snvprintf(sigbuf + strlen(sigbuf), sizeof(sigbuf) - strlen(sigbuf), "%s", creq_hash_buf);
 #endif
     hmac_final(hmac_ctx, hmac_result);
-    http_io_prhex(hmac_buf, hmac_result, sizeof(hmac_result));
+    abs_io_prhex(hmac_buf, hmac_result, sizeof(hmac_result));
 
 #if DEBUG_AUTHENTICATION
     (*config->log)(LOG_DEBUG, "auth: key to sign:\n%s", sigbuf);
@@ -3113,7 +3113,7 @@ http_io_add_auth4(struct http_io_private *priv, struct http_io *const io, time_t
 
 /****** Add Authorization Header ******/
 
-    http_io_add_header(priv, io, "%s: %s Credential=%s/%.8s/%s/%s/%s, SignedHeaders=%s, Signature=%s",
+    abs_io_add_header(priv, io, "%s: %s Credential=%s/%.8s/%s/%s/%s, SignedHeaders=%s, Signature=%s",
       AUTH_HEADER, SIGNATURE_ALGORITHM, access_id, datebuf, config->region, S3_SERVICE_NAME, SIGNATURE_TERMINATOR,
       header_names, hmac_buf);
 
@@ -3213,11 +3213,11 @@ url_encode(const char *src, size_t len, char *dst, int buflen, int encode_slash)
  * Create URL for a block, and return pointer to the URL's URI path.
  */
 static void
-http_io_get_block_url(char *buf, size_t bufsiz, struct http_io_conf *config, s3b_block_t block_num)
+abs_io_get_block_url(char *buf, size_t bufsiz, struct abs_io_conf *config, s3b_block_t block_num)
 {
     char block_hash_buf[S3B_BLOCK_NUM_DIGITS + strlen(BLOCK_HASH_PREFIX_SEPARATOR) + 1];
 
-    http_io_format_block_hash(config->blockHashPrefix, block_hash_buf, sizeof(block_hash_buf), block_num);
+    abs_io_format_block_hash(config->blockHashPrefix, block_hash_buf, sizeof(block_hash_buf), block_num);
     if (config->vhost) {
         snvprintf(buf, bufsiz, "%s%s%s%0*jx", config->baseURL,
           config->prefix, block_hash_buf, S3B_BLOCK_NUM_DIGITS, (uintmax_t)block_num);
@@ -3231,7 +3231,7 @@ http_io_get_block_url(char *buf, size_t bufsiz, struct http_io_conf *config, s3b
  * Create URL for the mount token file, and return pointer to the URL's path not including any "/bucket" prefix.
  */
 static void
-http_io_get_mount_token_file_url(char *buf, size_t bufsiz, struct http_io_conf *config)
+abs_io_get_mount_token_file_url(char *buf, size_t bufsiz, struct abs_io_conf *config)
 {
     if (config->vhost)
         snvprintf(buf, bufsiz, "%s%s%s", config->baseURL, config->prefix, MOUNT_TOKEN_FILE);
@@ -3240,7 +3240,7 @@ http_io_get_mount_token_file_url(char *buf, size_t bufsiz, struct http_io_conf *
 }
 
 static int
-http_io_add_header(struct http_io_private *priv, struct http_io *io, const char *fmt, ...)
+abs_io_add_header(struct abs_io_private *priv, struct abs_io *io, const char *fmt, ...)
 {
     struct curl_slist *new_list;
     va_list args;
@@ -3250,7 +3250,7 @@ http_io_add_header(struct http_io_private *priv, struct http_io *io, const char 
     va_start(args, fmt);
     if (vasprintf(&buf, fmt, args) == -1) {
         r = errno;
-        (*priv->config->log)(LOG_ERR, "%s: vasprintf() failed: %s", "http_io_add_header", strerror(r));
+        (*priv->config->log)(LOG_ERR, "%s: vasprintf() failed: %s", "abs_io_add_header", strerror(r));
     } else {
         if ((new_list = curl_slist_append(io->headers, buf)) != NULL)
             io->headers = new_list;
@@ -3263,9 +3263,9 @@ http_io_add_header(struct http_io_private *priv, struct http_io *io, const char 
 }
 
 static CURL *
-http_io_acquire_curl(struct http_io_private *priv, struct http_io *io)
+abs_io_acquire_curl(struct abs_io_private *priv, struct abs_io *io)
 {
-    struct http_io_conf *const config = priv->config;
+    struct abs_io_conf *const config = priv->config;
     struct curl_holder *holder;
     CURL *curl;
 
@@ -3292,56 +3292,56 @@ http_io_acquire_curl(struct http_io_private *priv, struct http_io *io)
     }
 
     // Set various options
-    if (!http_io_curl_setopt_ptr(priv, curl, CURLOPT_URL, io->url)
-      || !http_io_curl_setopt_long(priv, curl, CURLOPT_FOLLOWLOCATION, 1)
-      || !http_io_curl_setopt_long(priv, curl, CURLOPT_NOSIGNAL, 1)
-      || !http_io_curl_setopt_long(priv, curl, CURLOPT_TCP_KEEPALIVE, 1)
-      || !http_io_curl_setopt_long(priv, curl, CURLOPT_TCP_KEEPIDLE, TCP_KEEP_ALIVE_IDLE)
-      || !http_io_curl_setopt_long(priv, curl, CURLOPT_TCP_KEEPINTVL, TCP_KEEP_ALIVE_INTERVAL)
-      || !http_io_curl_setopt_long(priv, curl, CURLOPT_TIMEOUT, config->timeout)
-      || !http_io_curl_setopt_long(priv, curl, CURLOPT_NOPROGRESS, 1)
-      || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_USERAGENT, config->user_agent)
-      || !http_io_curl_setopt_ptr(priv, curl, CURLOPT_SOCKOPTFUNCTION, http_io_sockopt_callback))
+    if (!abs_io_curl_setopt_ptr(priv, curl, CURLOPT_URL, io->url)
+      || !abs_io_curl_setopt_long(priv, curl, CURLOPT_FOLLOWLOCATION, 1)
+      || !abs_io_curl_setopt_long(priv, curl, CURLOPT_NOSIGNAL, 1)
+      || !abs_io_curl_setopt_long(priv, curl, CURLOPT_TCP_KEEPALIVE, 1)
+      || !abs_io_curl_setopt_long(priv, curl, CURLOPT_TCP_KEEPIDLE, TCP_KEEP_ALIVE_IDLE)
+      || !abs_io_curl_setopt_long(priv, curl, CURLOPT_TCP_KEEPINTVL, TCP_KEEP_ALIVE_INTERVAL)
+      || !abs_io_curl_setopt_long(priv, curl, CURLOPT_TIMEOUT, config->timeout)
+      || !abs_io_curl_setopt_long(priv, curl, CURLOPT_NOPROGRESS, 1)
+      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_USERAGENT, config->user_agent)
+      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_SOCKOPTFUNCTION, abs_io_sockopt_callback))
         goto optfail;
     if (config->max_speed[HTTP_UPLOAD] != 0
-      && !http_io_curl_setopt_off(priv, curl, CURLOPT_MAX_SEND_SPEED_LARGE, (curl_off_t)(config->max_speed[HTTP_UPLOAD] / 8)))
+      && !abs_io_curl_setopt_off(priv, curl, CURLOPT_MAX_SEND_SPEED_LARGE, (curl_off_t)(config->max_speed[HTTP_UPLOAD] / 8)))
         goto optfail;
     if (config->max_speed[HTTP_DOWNLOAD] != 0
-      && !http_io_curl_setopt_off(priv, curl, CURLOPT_MAX_RECV_SPEED_LARGE, (curl_off_t)(config->max_speed[HTTP_DOWNLOAD] / 8)))
+      && !abs_io_curl_setopt_off(priv, curl, CURLOPT_MAX_RECV_SPEED_LARGE, (curl_off_t)(config->max_speed[HTTP_DOWNLOAD] / 8)))
         goto optfail;
     if (strncmp(io->url, "https", 5) == 0) {
         if (config->insecure
-          && !http_io_curl_setopt_long(priv, curl, CURLOPT_SSL_VERIFYPEER, 0))
+          && !abs_io_curl_setopt_long(priv, curl, CURLOPT_SSL_VERIFYPEER, 0))
             goto optfail;
         if (config->cacert != NULL
-          && !http_io_curl_setopt_ptr(priv, curl, CURLOPT_CAINFO, config->cacert))
+          && !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_CAINFO, config->cacert))
             goto optfail;
     }
     if (config->debug_http
-      && !http_io_curl_setopt_long(priv, curl, CURLOPT_VERBOSE, 1))
+      && !abs_io_curl_setopt_long(priv, curl, CURLOPT_VERBOSE, 1))
         goto optfail;
     if (config->http_11
-      && !http_io_curl_setopt_long(priv, curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1))
+      && !abs_io_curl_setopt_long(priv, curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1))
         goto optfail;
     if (strcmp(io->method, HTTP_POST) != 0
-      && !http_io_curl_setopt_long(priv, curl, CURLOPT_POST, 0))
+      && !abs_io_curl_setopt_long(priv, curl, CURLOPT_POST, 0))
         goto optfail;
     return curl;
 
 optfail:
-    http_io_release_curl(priv, &curl, 0);
+    abs_io_release_curl(priv, &curl, 0);
     return NULL;
 }
 
 static size_t
-http_io_curl_reader(const void *ptr, size_t size, size_t nmemb, void *stream)
+abs_io_curl_reader(const void *ptr, size_t size, size_t nmemb, void *stream)
 {
-    struct http_io *const io = (struct http_io *)stream;
-    struct http_io_bufs *const bufs = &io->bufs;
+    struct abs_io *const io = (struct abs_io *)stream;
+    struct abs_io_bufs *const bufs = &io->bufs;
     size_t total = size * nmemb;
 
     // Check for error payload
-    if (http_io_reader_error_check(io, ptr, total))
+    if (abs_io_reader_error_check(io, ptr, total))
         return total;
 
     // Copy payload bytes into read buffer
@@ -3354,10 +3354,10 @@ http_io_curl_reader(const void *ptr, size_t size, size_t nmemb, void *stream)
 }
 
 static size_t
-http_io_curl_writer(void *ptr, size_t size, size_t nmemb, void *stream)
+abs_io_curl_writer(void *ptr, size_t size, size_t nmemb, void *stream)
 {
-    struct http_io *const io = (struct http_io *)stream;
-    struct http_io_bufs *const bufs = &io->bufs;
+    struct abs_io *const io = (struct abs_io *)stream;
+    struct abs_io_bufs *const bufs = &io->bufs;
     size_t total = size * nmemb;
 
     // Check for canceled write
@@ -3374,9 +3374,9 @@ http_io_curl_writer(void *ptr, size_t size, size_t nmemb, void *stream)
 }
 
 static size_t
-http_io_curl_header(void *ptr, size_t size, size_t nmemb, void *stream)
+abs_io_curl_header(void *ptr, size_t size, size_t nmemb, void *stream)
 {
-    struct http_io *const io = (struct http_io *)stream;
+    struct abs_io *const io = (struct abs_io *)stream;
     const size_t total = size * nmemb;
     char hashbuf[64];
     char buf[1024];
@@ -3389,18 +3389,18 @@ http_io_curl_header(void *ptr, size_t size, size_t nmemb, void *stream)
     buf[total] = '\0';
 
     // Check for interesting headers
-    http_io_parse_header(io, buf, FILE_SIZE_HEADER, 1, "%ju", &io->file_size);
-    http_io_parse_header(io, buf, BLOCK_SIZE_HEADER, 1, "%u", &io->block_size);
-    if (http_io_parse_header(io, buf, MOUNT_TOKEN_HEADER, 1, "%x", &mtoken))
+    abs_io_parse_header(io, buf, FILE_SIZE_HEADER, 1, "%ju", &io->file_size);
+    abs_io_parse_header(io, buf, BLOCK_SIZE_HEADER, 1, "%u", &io->block_size);
+    if (abs_io_parse_header(io, buf, MOUNT_TOKEN_HEADER, 1, "%x", &mtoken))
         io->mount_token = (int32_t)mtoken;
 
     // ETag header
-    if (http_io_parse_header(io, buf, ETAG_HEADER, 1, "\"%32c\"", hashbuf))
-        http_io_parse_hex(hashbuf, io->etag, MD5_DIGEST_LENGTH);
+    if (abs_io_parse_header(io, buf, ETAG_HEADER, 1, "\"%32c\"", hashbuf))
+        abs_io_parse_hex(hashbuf, io->etag, MD5_DIGEST_LENGTH);
 
     // "x-amz-meta-s3backer-hmac" header
-    if (http_io_parse_header(io, buf, HMAC_HEADER, 1, "\"%40c\"", hashbuf))
-        http_io_parse_hex(hashbuf, io->hmac, SHA_DIGEST_LENGTH);
+    if (abs_io_parse_header(io, buf, HMAC_HEADER, 1, "\"%40c\"", hashbuf))
+        abs_io_parse_hex(hashbuf, io->hmac, SHA_DIGEST_LENGTH);
 
     // Content encoding(s)
     if (strncasecmp(buf, CONTENT_ENCODING_HEADER ":", sizeof(CONTENT_ENCODING_HEADER)) == 0) {
@@ -3420,9 +3420,9 @@ http_io_curl_header(void *ptr, size_t size, size_t nmemb, void *stream)
     return total;
 }
 
-// Reset fields that contain HTTP response information populated by http_io_curl_header()
+// Reset fields that contain HTTP response information populated by abs_io_curl_header()
 static void
-http_io_curl_header_reset(struct http_io *const io)
+abs_io_curl_header_reset(struct abs_io *const io)
 {
     io->file_size = 0;
     io->block_size = 0;
@@ -3433,7 +3433,7 @@ http_io_curl_header_reset(struct http_io *const io)
 }
 
 static int
-http_io_curl_setopt_long(struct http_io_private *priv, CURL *curl, CURLoption option, long value)
+abs_io_curl_setopt_long(struct abs_io_private *priv, CURL *curl, CURLoption option, long value)
 {
     CURLcode curl_code;
 
@@ -3446,7 +3446,7 @@ http_io_curl_setopt_long(struct http_io_private *priv, CURL *curl, CURLoption op
 }
 
 static int
-http_io_curl_setopt_ptr(struct http_io_private *priv, CURL *curl, CURLoption option, const void *ptr)
+abs_io_curl_setopt_ptr(struct abs_io_private *priv, CURL *curl, CURLoption option, const void *ptr)
 {
     CURLcode curl_code;
 
@@ -3460,7 +3460,7 @@ http_io_curl_setopt_ptr(struct http_io_private *priv, CURL *curl, CURLoption opt
 }
 
 static int
-http_io_curl_setopt_off(struct http_io_private *priv, CURL *curl, CURLoption option, curl_off_t offset)
+abs_io_curl_setopt_off(struct abs_io_private *priv, CURL *curl, CURLoption option, curl_off_t offset)
 {
     CURLcode curl_code;
 
@@ -3473,7 +3473,7 @@ http_io_curl_setopt_off(struct http_io_private *priv, CURL *curl, CURLoption opt
 }
 
 static int
-http_io_sockopt_callback(void *cookie, curl_socket_t fd, curlsocktype purpose)
+abs_io_sockopt_callback(void *cookie, curl_socket_t fd, curlsocktype purpose)
 {
     (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
     return CURL_SOCKOPT_OK;
@@ -3481,7 +3481,7 @@ http_io_sockopt_callback(void *cookie, curl_socket_t fd, curlsocktype purpose)
 
 // Re-use curl handles unless there's a worry that the connection might be broken
 static int
-http_io_safe_to_cache_curl_handle(CURLcode curl_code, long http_code)
+abs_io_safe_to_cache_curl_handle(CURLcode curl_code, long http_code)
 {
     switch (curl_code) {
     case CURLE_HTTP_RETURNED_ERROR:         // we got a normal HTTP error back
@@ -3492,9 +3492,9 @@ http_io_safe_to_cache_curl_handle(CURLcode curl_code, long http_code)
 }
 
 static void
-http_io_release_curl(struct http_io_private *priv, CURL **curlp, int may_cache)
+abs_io_release_curl(struct abs_io_private *priv, CURL **curlp, int may_cache)
 {
-    struct http_io_conf *const config = priv->config;
+    struct abs_io_conf *const config = priv->config;
     struct curl_holder *holder;
     CURL *const curl = *curlp;
 
@@ -3518,9 +3518,9 @@ http_io_release_curl(struct http_io_private *priv, CURL **curlp, int may_cache)
 }
 
 static int
-http_io_reader_error_check(struct http_io *const io, const void *ptr, size_t len)
+abs_io_reader_error_check(struct abs_io *const io, const void *ptr, size_t len)
 {
-    struct http_io_conf *const config = io->config;
+    struct abs_io_conf *const config = io->config;
     char *new_error_payload;
 
     // Get HTTP status, if not done already
@@ -3554,7 +3554,7 @@ http_io_reader_error_check(struct http_io *const io, const void *ptr, size_t len
 }
 
 static void
-http_io_free_error_payload(struct http_io *const io)
+abs_io_free_error_payload(struct abs_io *const io)
 {
     free(io->error_payload);
     io->error_payload = NULL;
@@ -3562,9 +3562,9 @@ http_io_free_error_payload(struct http_io *const io)
 }
 
 static void
-http_io_log_error_payload(struct http_io *const io)
+abs_io_log_error_payload(struct abs_io *const io)
 {
-    struct http_io_conf *const config = io->config;
+    struct abs_io_conf *const config = io->config;
 
     if (config->debug_http && io->error_payload_len > 0) {
         (*config->log)(LOG_DEBUG, "HTTP %d status response payload:\n%.*s",
@@ -3573,7 +3573,7 @@ http_io_log_error_payload(struct http_io *const io)
 }
 
 static void
-http_io_openssl_locker(int mode, int i, const char *file, int line)
+abs_io_openssl_locker(int mode, int i, const char *file, int line)
 {
     if ((mode & CRYPTO_LOCK) != 0)
         pthread_mutex_lock(&openssl_locks[i]);
@@ -3582,13 +3582,13 @@ http_io_openssl_locker(int mode, int i, const char *file, int line)
 }
 
 static u_long
-http_io_openssl_ider(void)
+abs_io_openssl_ider(void)
 {
     return (u_long)pthread_self();
 }
 
 static void
-http_io_base64_encode(char *buf, size_t bufsiz, const void *data, size_t len)
+abs_io_base64_encode(char *buf, size_t bufsiz, const void *data, size_t len)
 {
     BUF_MEM *bptr;
     BIO* bmem;
@@ -3607,7 +3607,7 @@ http_io_base64_encode(char *buf, size_t bufsiz, const void *data, size_t len)
 }
 
 static void
-http_io_init_io(struct http_io_private *priv, struct http_io *io, const char *method, const char *url)
+abs_io_init_io(struct abs_io_private *priv, struct abs_io *io, const char *method, const char *url)
 {
     memset(io, 0, sizeof(*io));
     io->config = priv->config;
@@ -3619,7 +3619,7 @@ http_io_init_io(struct http_io_private *priv, struct http_io *io, const char *me
  * Encrypt or decrypt one block
  */
 static u_int
-http_io_crypt(struct http_io_private *priv, s3b_block_t block_num, int enc, const u_char *src, u_int len, u_char *dest, u_int dmax)
+abs_io_crypt(struct abs_io_private *priv, s3b_block_t block_num, int enc, const u_char *src, u_int len, u_char *dest, u_int dmax)
 {
     u_char ivec[EVP_MAX_IV_LENGTH];
     EVP_CIPHER_CTX* ctx;
@@ -3673,9 +3673,9 @@ http_io_crypt(struct http_io_private *priv, s3b_block_t block_num, int enc, cons
     // Encryption debug
 #if DEBUG_ENCRYPTION
 {
-    struct http_io_conf *const config = priv->config;
+    struct abs_io_conf *const config = priv->config;
     char ivecbuf[sizeof(ivec) * 2 + 1];
-    http_io_prhex(ivecbuf, ivec, sizeof(ivec));
+    abs_io_prhex(ivecbuf, ivec, sizeof(ivec));
     (*config->log)(LOG_DEBUG, "%sCRYPT: block=%s ivec=0x%s len: %d -> %d", (enc ? "EN" : "DE"), blockbuf, ivecbuf, len, total_len);
 }
 #endif
@@ -3692,7 +3692,7 @@ http_io_crypt(struct http_io_private *priv, s3b_block_t block_num, int enc, cons
 }
 
 static void
-http_io_authsig(struct http_io_private *priv, s3b_block_t block_num, const u_char *src, u_int len, u_char *hmac)
+abs_io_authsig(struct abs_io_private *priv, s3b_block_t block_num, const u_char *src, u_int len, u_char *hmac)
 {
     const char *const ciphername = EVP_CIPHER_name(priv->cipher);
     char blockbuf[64];
@@ -3710,7 +3710,7 @@ http_io_authsig(struct http_io_private *priv, s3b_block_t block_num, const u_cha
 }
 
 static void
-update_hmac_from_header(struct hmac_ctx *const ctx, struct http_io *const io,
+update_hmac_from_header(struct hmac_ctx *const ctx, struct abs_io *const io,
   const char *name, int value_only, char *sigbuf, size_t sigbuflen)
 {
     const struct curl_slist *header;
@@ -3750,7 +3750,7 @@ update_hmac_from_header(struct hmac_ctx *const ctx, struct http_io *const io,
  * On failure, zero out the buffer and return -1.
  */
 static int
-http_io_parse_hex(const char *str, u_char *buf, u_int nbytes)
+abs_io_parse_hex(const char *str, u_char *buf, u_int nbytes)
 {
     int i;
 
@@ -3777,7 +3777,7 @@ http_io_parse_hex(const char *str, u_char *buf, u_int nbytes)
 }
 
 static void
-http_io_prhex(char *buf, const u_char *data, size_t len)
+abs_io_prhex(char *buf, const u_char *data, size_t len)
 {
     static const char *hexdig = "0123456789abcdef";
     int i;
@@ -3793,7 +3793,7 @@ http_io_prhex(char *buf, const u_char *data, size_t len)
  * Sort two header strings of the form "Foo: Bar" case-insensitively by header name (only).
  */
 static int
-http_io_header_name_sort(const void *const ptr1, const void *const ptr2)
+abs_io_header_name_sort(const void *const ptr1, const void *const ptr2)
 {
     const char *const str1 = *(const char *const *)ptr1;
     const char *const str2 = *(const char *const *)ptr2;
@@ -3811,7 +3811,7 @@ http_io_header_name_sort(const void *const ptr1, const void *const ptr2)
 }
 
 static int
-http_io_parse_header(struct http_io *const io, const char *const input,
+abs_io_parse_header(struct abs_io *const io, const char *const input,
     const char *const header, int num_conversions, const char *const fmt, ...)
 {
     va_list args;
