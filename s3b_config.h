@@ -42,6 +42,7 @@ struct s3b_config {
     struct fuse_ops_conf        fuse_ops;
     struct zero_cache_conf      zero_cache;
     struct ec_protect_conf      ec_protect;
+    struct abs_io_conf          abs_io;
     struct http_io_conf         http_io;
     struct test_io_conf         test_io;
 
@@ -62,6 +63,7 @@ struct s3b_config {
     int                         reset;
     int                         quiet;
     int                         force;
+    int                         abs;
     int                         test;
     int                         ssl;
     int                         nbd;
@@ -86,6 +88,7 @@ struct s3b_config {
 extern struct s3b_config *s3backer_get_config(int argc, char **argv, int nbd, int parse_only);
 extern struct s3b_config *s3backer_get_config2(int argc, char **argv, int nbd, int parse_only, fuse_opt_proc_t unknown_handler);
 extern struct s3backer_store *s3backer_create_store(struct s3b_config *config);
+extern struct s3backer_store *io_create(struct s3b_config *config);
 extern int is_valid_s3b_flag(const char *flag);
 extern void s3b_cleanup(void);
 extern void dump_config(const struct s3b_config *config);

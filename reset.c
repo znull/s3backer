@@ -59,8 +59,8 @@ s3backer_reset(struct s3b_config *config)
         warnx("resetting mount token for %s", config->description);
 
     // Create temporary lower layer
-    if ((s3b = config->test ? test_io_create(&config->test_io) : http_io_create(&config->http_io)) == NULL) {
-        warnx(config->test ? "test_io_create" : "http_io_create");
+    if ((s3b = io_create(config)) == NULL) {
+        warnx("io_create");
         goto fail;
     }
 

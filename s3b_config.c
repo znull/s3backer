@@ -575,6 +575,7 @@ static const char *const s3backer_fuse_defaults[] = {
 struct s3backer_store *block_cache_store;
 struct s3backer_store *zero_cache_store;
 struct s3backer_store *ec_protect_store;
+struct s3backer_store *abs_io_store;
 struct s3backer_store *http_io_store;
 struct s3backer_store *test_io_store;
 
@@ -829,7 +830,7 @@ s3backer_create_store(struct s3b_config *conf)
     int r;
 
     // Sanity check
-    if (http_io_store != NULL || test_io_store != NULL) {
+    if (abs_io_store != NULL || http_io_store != NULL || test_io_store != NULL) {
         errno = EINVAL;
         return NULL;
     }
@@ -839,6 +840,10 @@ s3backer_create_store(struct s3b_config *conf)
         if ((test_io_store = test_io_create(&conf->test_io)) == NULL)
             return NULL;
         store = test_io_store;
+    } else if (conf->abs) {
+        if ((abs_io_store = abs_io_create(&conf->abs_io)) == NULL)
+            return NULL;
+        store = abs_io_store;
     } else {
         if ((http_io_store = http_io_create(&conf->http_io)) == NULL)
             return NULL;
@@ -915,10 +920,24 @@ fail:
     block_cache_store = NULL;
     zero_cache_store = NULL;
     ec_protect_store = NULL;
+    abs_io_store = NULL;
     http_io_store = NULL;
     test_io_store = NULL;
     errno = r;
     return NULL;
+}
+
+struct s3backer_store *io_create(struct s3b_config *c)
+{
+    struct s3backer_store *store;
+    if(c->test) {
+        store = test_io_create(&c->test_io);
+    } else if(c->abs) {
+        store = abs_io_create(&c->abs_io);
+    } else {
+        store = http_io_create(&c->http_io);
+    }
+    return store;
 }
 
 #define FREE_NULL(p)    do {                                    \
@@ -2027,6 +2046,7 @@ dump_config(const struct s3b_config *const c)
     int i;
 
     (*c->log)(LOG_DEBUG, "s3backer config:");
+    (*c->log)(LOG_DEBUG, "%24s: %s", "abs mode", c->abs ? "true" : "false");
     (*c->log)(LOG_DEBUG, "%24s: %s", "test mode", c->test ? "true" : "false");
     (*c->log)(LOG_DEBUG, "%24s: %s", "shared disk mode", c->shared_disk_mode ? "true" : "false");
     (*c->log)(LOG_DEBUG, "%24s: %s", "directIO", c->fuse_ops.direct_io ? "true" : "false");

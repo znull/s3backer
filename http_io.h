@@ -34,6 +34,8 @@
  * also delete it here.
  */
 
+#include "abs_io.h"
+
 // Upload/download indexes
 #define HTTP_DOWNLOAD       0
 #define HTTP_UPLOAD         1
