@@ -50,6 +50,7 @@ noinst_HEADERS=		s3backer.h \
 			nbdkit.h \
 			util.h \
 			compress.h \
+			abs_io.h \
 			http_io.h \
 			reset.h \
 			test_io.h \
@@ -74,6 +75,7 @@ nbdkit_s3backer_plugin_la_SOURCES = \
 			hash.c \
 			util.c \
 			compress.c \
+			abs_io.c \
 			http_io.c \
 			reset.c \
 			s3b_config.c \
@@ -112,6 +114,7 @@ s3backer_SOURCES=	main.c \
 			hash.c \
 			util.c \
 			compress.c \
+			abs_io.c \
 			http_io.c \
 			reset.c \
 			s3b_config.c \
@@ -129,6 +132,7 @@ tester_SOURCES=		tester.c \
 			hash.c \
 			util.c \
 			compress.c \
+			abs_io.c \
 			http_io.c \
 			reset.c \
 			s3b_config.c \
