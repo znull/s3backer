@@ -92,6 +92,7 @@
 #define URL_BUF_SIZE(config)        (strlen((config)->baseURL)                  \
                                       + strlen((config)->bucket) + 1            \
                                       + strlen((config)->prefix)                \
+                                      + strlen((config)->accessKey) + 1         \
                                       + S3B_BLOCK_NUM_DIGITS                    \
                                       + strlen(BLOCK_HASH_PREFIX_SEPARATOR)     \
                                       + S3B_BLOCK_NUM_DIGITS + 2)
