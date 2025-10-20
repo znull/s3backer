@@ -158,6 +158,8 @@
 #error unexpected MD5_DIGEST_LENGTH
 #endif
 
+#define ETAG_LENGTH 8
+
 /*
  * HTTP-based implementation of s3backer_store.
  *
@@ -261,8 +263,8 @@ struct abs_io {
     u_int               block_size;             // block size from "x-amz-meta-s3backer-blocksize"
     int32_t             mount_token;            // mount_token from "x-amz-meta-s3backer-mount-token"
     u_int               expect_304;             // a verify request; expect a 304 response
-    u_char              etag[MD5_DIGEST_LENGTH];// parsed ETag header (must look like an MD5 hash)
-    u_char              hmac[SHA_DIGEST_LENGTH];// parsed "x-amz-meta-s3backer-hmac" header
+    u_char              etag[ETAG_LENGTH];      // parsed ETag header
+    u_char              hmac[SHA_DIGEST_LENGTH];// parsed "x-ms-meta-s3backer-hmac" header
     char                content_encoding[32];   // received content encoding
     check_cancel_t      *check_cancel;          // write check-for-cancel callback
     void                *check_cancel_arg;      // write check-for-cancel callback argument
@@ -360,7 +362,7 @@ static int abs_io_curl_setopt_off(struct abs_io_private *priv, CURL *curl, CURLo
 // Internal variables
 static pthread_mutex_t *openssl_locks;
 static int num_openssl_locks;
-static u_char zero_etag[MD5_DIGEST_LENGTH];
+static u_char zero_etag[ETAG_LENGTH];
 static u_char zero_hmac[SHA_DIGEST_LENGTH];
 
 /*
@@ -1294,7 +1296,7 @@ abs_io_read_block(struct s3backer_store *const s3b, s3b_block_t block_num, void 
             CHECK_RETURN(pthread_mutex_unlock(&priv->mutex));
             memset(dest, 0, config->block_size);
             if (actual_etag != NULL)
-                memset(actual_etag, 0, MD5_DIGEST_LENGTH);
+                memset(actual_etag, 0, ETAG_LENGTH);
             return 0;
         }
         CHECK_RETURN(pthread_mutex_unlock(&priv->mutex));
@@ -1318,8 +1320,8 @@ abs_io_read_block(struct s3backer_store *const s3b, s3b_block_t block_num, void 
     abs_io_get_block_url(urlbuf, sizeof(urlbuf), config, block_num);
 
     // Add If-Match or If-None-Match header as required
-    if (expect_etag != NULL && memcmp(expect_etag, zero_etag, MD5_DIGEST_LENGTH) != 0) {
-        char etagbuf[MD5_DIGEST_LENGTH * 2 + 1];
+    if (expect_etag != NULL && memcmp(expect_etag, zero_etag, ETAG_LENGTH) != 0) {
+        char etagbuf[ETAG_LENGTH * 2 + 1];
         const char *header;
 
         if (strict)
@@ -1328,7 +1330,8 @@ abs_io_read_block(struct s3backer_store *const s3b, s3b_block_t block_num, void 
             header = IF_NONE_MATCH_HEADER;
             io.expect_304 = 1;
         }
-        abs_io_prhex(etagbuf, expect_etag, MD5_DIGEST_LENGTH);
+        abs_io_prhex(etagbuf, expect_etag, ETAG_LENGTH);
+        fprintf(stderr, "@@ add_header %s: \"%s\"", header, etagbuf);
         abs_io_add_header(priv, &io, "%s: \"%s\"", header, etagbuf);
     }
 
@@ -1502,7 +1505,7 @@ bad_encoding:
 
     // Check expected ETag
     if (expect_etag != NULL) {
-        const int expected_not_found = memcmp(expect_etag, zero_etag, MD5_DIGEST_LENGTH) == 0;
+        const int expected_not_found = memcmp(expect_etag, zero_etag, ETAG_LENGTH) == 0;
 
         // Compare result with expectation
         switch (r) {
@@ -1545,7 +1548,7 @@ bad_encoding:
 
     // Copy actual ETag
     if (actual_etag != NULL)
-        memcpy(actual_etag, io.etag, MD5_DIGEST_LENGTH);
+        memcpy(actual_etag, io.etag, ETAG_LENGTH);
 
     //  Clean up
     if (io.dest != NULL)
@@ -1610,7 +1613,7 @@ abs_io_write_block(struct s3backer_store *const s3b, s3b_block_t block_num, cons
                 priv->stats.empty_blocks_written++;
                 CHECK_RETURN(pthread_mutex_unlock(&priv->mutex));
                 if (caller_etag != NULL)
-                    memset(caller_etag, 0, MD5_DIGEST_LENGTH);
+                    memset(caller_etag, 0, ETAG_LENGTH);
                 return 0;
             }
         } else
@@ -1733,7 +1736,7 @@ abs_io_write_block(struct s3backer_store *const s3b, s3b_block_t block_num, cons
 
     // Report ETag back to caller if requested
     if (r == 0 && caller_etag != NULL)
-        memcpy(caller_etag, src != NULL ? io.etag : zero_etag, MD5_DIGEST_LENGTH);
+        memcpy(caller_etag, src != NULL ? io.etag : zero_etag, ETAG_LENGTH);
 
     // Update stats
     if (r == 0) {
@@ -1756,7 +1759,7 @@ fail:
 static int
 abs_io_verify_etag_provided(struct abs_io *const io)
 {
-    if (memcmp(io->etag, zero_etag, MD5_DIGEST_LENGTH) == 0) {
+    if (memcmp(io->etag, zero_etag, ETAG_LENGTH) == 0) {
         (*io->config->log)(LOG_ERR, "%s %s: missing %s header in response", io->method, io->url, ETAG_HEADER);
         return EIO;
     }
@@ -2588,7 +2591,7 @@ abs_io_curl_header(void *ptr, size_t size, size_t nmemb, void *stream)
 {
     struct abs_io *const io = (struct abs_io *)stream;
     const size_t total = size * nmemb;
-    char hashbuf[64];
+    char hashbuf[64] = {};
     char buf[1024];
     u_int mtoken;
 
@@ -2605,8 +2608,11 @@ abs_io_curl_header(void *ptr, size_t size, size_t nmemb, void *stream)
         io->mount_token = (int32_t)mtoken;
 
     // ETag header
-    if (abs_io_parse_header(io, buf, ETAG_HEADER, 1, "\"%32c\"", hashbuf))
-        abs_io_parse_hex(hashbuf, io->etag, MD5_DIGEST_LENGTH);
+    if (abs_io_parse_header(io, buf, ETAG_HEADER, 1, "\"0x%16c\"", hashbuf)) {
+        hashbuf[MD5_DIGEST_LENGTH-1] = '0';
+        hashbuf[MD5_DIGEST_LENGTH] = '\0';
+        abs_io_parse_hex(hashbuf, io->etag, MD5_DIGEST_LENGTH/2);
+    }
 
     // "x-amz-meta-s3backer-hmac" header
     if (abs_io_parse_header(io, buf, HMAC_HEADER, 1, "\"%40c\"", hashbuf))
