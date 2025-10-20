@@ -259,9 +259,9 @@ struct abs_io {
     s3b_block_t         block_num;              // The block we're reading/writing
     u_int               buf_size;               // Size of data buffer (dest if reading, src if writing)
     u_int               *content_lengthp;       // Returned Content-Length
-    uintmax_t           file_size;              // file size from "x-amz-meta-s3backer-filesize"
-    u_int               block_size;             // block size from "x-amz-meta-s3backer-blocksize"
-    int32_t             mount_token;            // mount_token from "x-amz-meta-s3backer-mount-token"
+    uintmax_t           file_size;              // file size from "x-ms-meta-s3backer-filesize"
+    u_int               block_size;             // block size from "x-ms-meta-s3backer-blocksize"
+    int32_t             mount_token;            // mount_token from "x-ms-meta-s3backer-mount-token"
     u_int               expect_304;             // a verify request; expect a 304 response
     u_char              etag[ETAG_LENGTH];      // parsed ETag header
     u_char              hmac[SHA_DIGEST_LENGTH];// parsed "x-ms-meta-s3backer-hmac" header
@@ -2601,7 +2601,7 @@ abs_io_curl_header(void *ptr, size_t size, size_t nmemb, void *stream)
         abs_io_parse_hex(hashbuf, io->etag, MD5_DIGEST_LENGTH/2);
     }
 
-    // "x-amz-meta-s3backer-hmac" header
+    // "x-ms-meta-s3backer-hmac" header
     if (abs_io_parse_header(io, buf, HMAC_HEADER, 1, "\"%40c\"", hashbuf))
         abs_io_parse_hex(hashbuf, io->hmac, SHA_DIGEST_LENGTH);
 
