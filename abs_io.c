@@ -81,11 +81,11 @@
 #define MOUNT_TOKEN_FILE            "s3backer-mounted"
 #define MOUNT_TOKEN_FILE_MIME_TYPE  "text/plain"
 
-// HTTP `Date' and `x-amz-date' header formats
+// HTTP `Date' and `x-ms-date' header formats
 #define HTTP_DATE_HEADER            "Date"
-#define AWS_DATE_HEADER             "x-amz-date"
+#define AZURE_DATE_HEADER           "x-ms-date"
 #define HTTP_DATE_BUF_FMT           "%a, %d %b %Y %H:%M:%S GMT"
-#define AWS_DATE_BUF_FMT            "%Y%m%dT%H%M%SZ"
+#define AZURE_DATE_BUF_FMT          "%Y%m%dT%H%M%SZ"
 #define DATE_BUF_SIZE               64
 
 // Upper bound on the length of an URL representing one block
@@ -1243,7 +1243,7 @@ abs_io_set_mount_token(struct s3backer_store *s3b, int32_t *old_valuep, int32_t 
             // Create content for the mount token file (timestamp)
             gethostname(content, sizeof(content) - 1);
             content[sizeof(content) - 1] = '\0';
-            strftime(content + strlen(content), sizeof(content) - strlen(content), "\n" AWS_DATE_BUF_FMT "\n", gmtime_r(&now, &tm));
+            strftime(content + strlen(content), sizeof(content) - strlen(content), "\n" AZURE_DATE_BUF_FMT "\n", gmtime_r(&now, &tm));
             io.src = content;
             io.buf_size = strlen(content);
 
@@ -2326,7 +2326,7 @@ abs_io_add_data_and_auth_headers(struct abs_io_private *priv, struct abs_io *io)
 {
     static const char *const remove_headers[] = {
         AUTH_HEADER,
-        AWS_DATE_HEADER,
+        AZURE_DATE_HEADER,
         CONTENT_SHA256_HEADER,
         HTTP_DATE_HEADER,
         SECURITY_TOKEN_HEADER,
@@ -2334,12 +2334,7 @@ abs_io_add_data_and_auth_headers(struct abs_io_private *priv, struct abs_io *io)
         BLOBTYPE_HEADER,
         NULL
     };
-    struct abs_io_conf *const config = priv->config;
     struct curl_slist **current_headerp;
-    const time_t now = time(NULL);
-    char datebuf[DATE_BUF_SIZE];
-    struct tm tm;
-    int r;
 
     // Remove the previous date and auth headers (only happens on retries)
     current_headerp = &io->headers;
@@ -2368,21 +2363,13 @@ abs_io_add_data_and_auth_headers(struct abs_io_private *priv, struct abs_io *io)
     }
 
     // Add Date header
-    if (strcmp(config->authVersion, AUTH_VERSION_AWS2) == 0) {
-        strftime(datebuf, sizeof(datebuf), HTTP_DATE_BUF_FMT, gmtime_r(&now, &tm));
-        if ((r = abs_io_add_header(priv, io, "%s: %s", HTTP_DATE_HEADER, datebuf)) != 0)
-            return r;
-    } else {
-        strftime(datebuf, sizeof(datebuf), AWS_DATE_BUF_FMT, gmtime_r(&now, &tm));
-        if ((r = abs_io_add_header(priv, io, "%s: %s", AWS_DATE_HEADER, datebuf)) != 0)
-            return r;
-    }
-
-    /*
-    // Add Authorization header
-    if ((r = abs_io_add_auth(priv, io, now, io->src, io->src != NULL ? io->buf_size : 0)) != 0)
+    char datebuf[DATE_BUF_SIZE];
+    struct tm tm;
+    const time_t now = time(NULL);
+    int r;
+    strftime(datebuf, sizeof(datebuf), AZURE_DATE_BUF_FMT, gmtime_r(&now, &tm));
+    if ((r = abs_io_add_header(priv, io, "%s: %s", AZURE_DATE_HEADER, datebuf)) != 0)
         return r;
-    */
 
     // Add Version header
     if ((r = abs_io_add_header(priv, io, "%s: %s", VERSION_HEADER, "2025-11-05")) != 0)
