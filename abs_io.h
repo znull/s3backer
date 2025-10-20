@@ -56,50 +56,6 @@
 #define SSE_AES256                          "AES256"
 #define SSE_AWS_KMS                         "aws:kms"
 
-// Configuration info structure for abs_io store
-struct abs_io_conf {
-    char                    *accessId;
-    char                    *accessKey;
-    char                    *iam_token;
-    const char              *accessType;
-    const char              *ec2iam_role;
-    int                     ec2iam_imdsv2;              // use IMDSv2 instead of IMDSv1
-    const char              *storage_class;
-    const char              *authVersion;
-    const char              *baseURL;
-    const char              *vhostURL;                  // "baseURL" in --vhost format
-    const char              *region;
-    const char              *bucket;
-    const char              *prefix;
-    const char              *user_agent;
-    const char              *cacert;
-    const char              *password;
-    const char              *encryption;
-    const char              *default_ce;
-    u_int                   key_length;
-    int                     debug;
-    int                     debug_http;
-    int                     http_11;                    // restrict to HTTP 1.1
-    int                     quiet;
-    int                     no_curl_cache;              // don't cache cURL handles
-    const struct comp_alg   *compress_alg;              // compression algorithm, or NULL for none
-    void                    *compress_level;            // compression level info
-    int                     vhost;                      // use virtual host style URL
-    bitmap_t                *nonzero_bitmap;            // is set to NULL by abs_io_create()
-    int                     blockHashPrefix;
-    int                     insecure;
-    u_int                   block_size;
-    s3b_block_t             num_blocks;
-    int                     list_blocks_threads;
-    u_int                   timeout;
-    u_int                   initial_retry_pause;
-    u_int                   max_retry_pause;
-    uintmax_t               max_speed[2];
-    log_func_t              *log;
-    const char              *sse;
-    const char              *sse_key_id;
-};
-
 // Statistics structure for abs_io store
 struct abs_io_evst {
     u_int               count;                      // number of occurrences
@@ -151,7 +107,7 @@ struct abs_io_stats {
 };
 
 // abs_io.c
-extern struct s3backer_store *abs_io_create(struct abs_io_conf *config);
+extern struct s3backer_store *abs_io_create(struct http_io_conf *config);
 extern void abs_io_get_stats(struct s3backer_store *s3b, struct abs_io_stats *stats);
 extern void abs_io_clear_stats(struct s3backer_store *s3b);
 extern int abs_io_parse_block(const char *prefix, s3b_block_t num_blocks,

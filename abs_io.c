@@ -35,7 +35,7 @@
  */
 
 #include "s3backer.h"
-#include "abs_io.h"
+#include "http_io.h"
 #include "compress.h"
 #include "util.h"
 
@@ -196,7 +196,7 @@ struct abs_io_survey {
 
 // Internal state
 struct abs_io_private {
-    struct abs_io_conf         *config;
+    struct http_io_conf         *config;
     struct abs_io_stats        stats;
     LIST_HEAD(, curl_holder)    curls;
     pthread_mutex_t             mutex;
@@ -236,7 +236,7 @@ struct abs_io {
     struct abs_io_bufs bufs;
 
     // Configuration
-    struct abs_io_conf *config;                // configuration
+    struct http_io_conf *config;                // configuration
 
     // XML parser info
     XML_Parser          xml;                    // XML parser
@@ -309,24 +309,18 @@ static abs_io_curl_prepper_t abs_io_head_prepper;
 static abs_io_curl_prepper_t abs_io_read_prepper;
 static abs_io_curl_prepper_t abs_io_write_prepper;
 static abs_io_curl_prepper_t abs_io_xml_prepper;
-static abs_io_curl_prepper_t abs_io_iamcreds_token_prepper;
-static abs_io_curl_prepper_t abs_io_iamcreds_prepper;
+//static abs_io_curl_prepper_t abs_io_iamcreds_token_prepper;
+//static abs_io_curl_prepper_t abs_io_iamcreds_prepper;
 
 // S3 REST API functions
-static void abs_io_get_block_url(char *buf, size_t bufsiz, struct abs_io_conf *config, s3b_block_t block_num);
-static void abs_io_get_mount_token_file_url(char *buf, size_t bufsiz, struct abs_io_conf *config);
-static int abs_io_add_auth(struct abs_io_private *priv, struct abs_io *io, time_t now, const void *payload, size_t plen);
-static int abs_io_add_auth2(struct abs_io_private *priv, struct abs_io *io, time_t now, const void *payload, size_t plen);
-static int abs_io_add_auth4(struct abs_io_private *priv, struct abs_io *io, time_t now, const void *payload, size_t plen);
+static void abs_io_get_block_url(char *buf, size_t bufsiz, struct http_io_conf *config, s3b_block_t block_num);
+static void abs_io_get_mount_token_file_url(char *buf, size_t bufsiz, struct http_io_conf *config);
+//static int abs_io_add_auth(struct abs_io_private *priv, struct abs_io *io, time_t now, const void *payload, size_t plen);
+//static int abs_io_add_auth2(struct abs_io_private *priv, struct abs_io *io, time_t now, const void *payload, size_t plen);
+//static int abs_io_add_auth4(struct abs_io_private *priv, struct abs_io *io, time_t now, const void *payload, size_t plen);
 static size_t url_encode(const char *src, size_t len, char *dst, int buflen, int encode_slash);
-static void digest_url_encoded(EVP_MD_CTX* hash_ctx, const char *data, size_t len, int encode_slash);
-static char *canonicalize_query_string(const char *query, size_t len);
-
-// EC2 IAM thread
-static void *update_iam_credentials_main(void *arg);
-static int update_iam_credentials(struct abs_io_private *priv);
-static int update_iam_credentials_with_token(struct abs_io_private *const priv, const char *token);
-static char *parse_json_field(struct abs_io_private *priv, const char *json, const char *field);
+//static void digest_url_encoded(EVP_MD_CTX* hash_ctx, const char *data, size_t len, int encode_slash);
+//static char *canonicalize_query_string(const char *query, size_t len);
 
 // Block survey functions
 static int abs_io_list_blocks_range(struct abs_io_private *priv,
@@ -399,7 +393,7 @@ static u_char zero_hmac[SHA_DIGEST_LENGTH];
  * On error, returns NULL and sets `errno'.
  */
 struct s3backer_store *
-abs_io_create(struct abs_io_conf *config)
+abs_io_create(struct http_io_conf *config)
 {
     struct s3backer_store *s3b;
     struct abs_io_private *priv;
@@ -611,7 +605,7 @@ static int
 abs_io_shutdown(struct s3backer_store *const s3b)
 {
     struct abs_io_private *const priv = s3b->data;
-    struct abs_io_conf *const config = priv->config;
+    struct http_io_conf *const config = priv->config;
     int r;
 
     // Signal survey threads to stop
@@ -679,7 +673,7 @@ static int
 abs_io_survey_non_zero(struct s3backer_store *s3b, block_list_func_t *callback, void *arg)
 {
     struct abs_io_private *const priv = s3b->data;
-    struct abs_io_conf *const config = priv->config;
+    struct http_io_conf *const config = priv->config;
     const int max_threads = config->list_blocks_threads;
     s3b_block_t last_possible_name;
     int r = 0;
@@ -753,7 +747,7 @@ done:
 static void
 abs_io_wait_for_survey_threads_to_exit(struct abs_io_private *const priv)
 {
-    struct abs_io_conf *const config = priv->config;
+    struct http_io_conf *const config = priv->config;
     int r;
 
     // Wait for all survey threads to finish
@@ -811,7 +805,7 @@ abs_io_list_blocks_callback(void *arg, const s3b_block_t *block_nums, u_int num_
 static int
 abs_io_list_blocks_range(struct abs_io_private *priv, s3b_block_t min, s3b_block_t max, block_list_func_t *callback, void *arg)
 {
-    struct abs_io_conf *const config = priv->config;
+    struct http_io_conf *const config = priv->config;
     char last_possible_path[strlen(config->prefix) + S3B_BLOCK_NUM_DIGITS + 1];
     s3b_block_t block_list[LIST_BLOCKS_CHUNK];
     struct abs_io io;
@@ -966,7 +960,7 @@ static void
 abs_io_list_blocks_elem_end(void *arg, const XML_Char *name)
 {
     struct abs_io *const io = (struct abs_io *)arg;
-    struct abs_io_conf *const config = io->config;
+    struct http_io_conf *const config = io->config;
 
     // If we are in an error state, just bail
     if (io->xml_error != XML_ERROR_NONE || io->handler_error != 0)
@@ -1035,7 +1029,7 @@ static void
 abs_io_xml_text(void *arg, const XML_Char *s, int len)
 {
     struct abs_io *const io = (struct abs_io *)arg;
-    struct abs_io_conf *const config = io->config;
+    struct http_io_conf *const config = io->config;
     size_t current_len;
     char *new_buf;
 
@@ -1194,7 +1188,7 @@ static int
 abs_io_meta_data(struct s3backer_store *s3b, off_t *file_sizep, u_int *block_sizep)
 {
     struct abs_io_private *const priv = s3b->data;
-    struct abs_io_conf *const config = priv->config;
+    struct http_io_conf *const config = priv->config;
     char urlbuf[URL_BUF_SIZE(config)];
     struct abs_io io;
     int r;
@@ -1244,7 +1238,7 @@ static int
 abs_io_set_mount_token(struct s3backer_store *s3b, int32_t *old_valuep, int32_t new_value)
 {
     struct abs_io_private *const priv = s3b->data;
-    struct abs_io_conf *const config = priv->config;
+    struct http_io_conf *const config = priv->config;
     char urlbuf[URL_BUF_SIZE(config) + sizeof(MOUNT_TOKEN_FILE)];
     const time_t now = time(NULL);
     struct abs_io io;
@@ -1500,7 +1494,7 @@ update_iam_credentials_main(void *arg)
 static char *
 parse_json_field(struct abs_io_private *priv, const char *json, const char *field)
 {
-    struct abs_io_conf *const config = priv->config;
+    struct http_io_conf *const config = priv->config;
     regmatch_t match[2];
     regex_t regex;
     char buf[128];
@@ -1551,13 +1545,14 @@ abs_io_iamcreds_prepper(struct abs_io_private *const priv, CURL *curl, struct ab
         return 0;
     return 1;
 }
+*/
 
 static int
 abs_io_read_block(struct s3backer_store *const s3b, s3b_block_t block_num, void *dest,
   u_char *actual_etag, const u_char *expect_etag, int strict)
 {
     struct abs_io_private *const priv = s3b->data;
-    struct abs_io_conf *const config = priv->config;
+    struct http_io_conf *const config = priv->config;
     char urlbuf[URL_BUF_SIZE(config)];
     char accept_encoding[128];
     int encrypted = 0;
@@ -1868,7 +1863,7 @@ abs_io_write_block(struct s3backer_store *const s3b, s3b_block_t block_num, cons
   check_cancel_t *check_cancel, void *check_cancel_arg)
 {
     struct abs_io_private *const priv = s3b->data;
-    struct abs_io_conf *const config = priv->config;
+    struct http_io_conf *const config = priv->config;
     char urlbuf[URL_BUF_SIZE(config)];
     char hmacbuf[SHA_DIGEST_LENGTH * 2 + 1];
     u_char hmac[SHA_DIGEST_LENGTH];
@@ -2095,7 +2090,7 @@ static int
 abs_io_bulk_zero(struct s3backer_store *const s3b, const s3b_block_t *block_nums, u_int num_blocks)
 {
     struct abs_io_private *const priv = s3b->data;
-    struct abs_io_conf *const config = priv->config;
+    struct http_io_conf *const config = priv->config;
     char urlbuf[URL_BUF_SIZE(config)];
     size_t max_object_name;
     struct abs_io io;
@@ -2177,7 +2172,7 @@ static void
 abs_io_bulk_delete_elem_end(void *arg, const XML_Char *name)
 {
     struct abs_io *const io = (struct abs_io *)arg;
-    struct abs_io_conf *const config = io->config;
+    struct http_io_conf *const config = io->config;
     char **copy_ptr = NULL;
 
     // If we are in an error state, just bail
@@ -2222,7 +2217,7 @@ done:
 static int
 abs_io_xml_io_init(struct abs_io_private *const priv, struct abs_io *io, const char *method, char *url)
 {
-    struct abs_io_conf *const config = priv->config;
+    struct http_io_conf *const config = priv->config;
     int r;
 
     // Initialize I/O info
@@ -2267,7 +2262,7 @@ fail:
 static int
 abs_io_xml_io_exec(struct abs_io_private *const priv, struct abs_io *io, void (*end_handler)(void *arg, const XML_Char *name))
 {
-    struct abs_io_conf *const config = priv->config;
+    struct http_io_conf *const config = priv->config;
     int r;
 
     // Reset XML parser state
@@ -2342,7 +2337,7 @@ abs_io_xml_io_destroy(struct abs_io_private *const priv, struct abs_io *io)
 static int
 abs_io_perform_io(struct abs_io_private *priv, struct abs_io *io, abs_io_curl_prepper_t *prepper)
 {
-    struct abs_io_conf *const config = priv->config;
+    struct http_io_conf *const config = priv->config;
     struct abs_io_bufs obufs;
     struct timespec delay;
     CURLcode curl_code;
@@ -2685,11 +2680,10 @@ abs_io_add_data_and_auth_headers(struct abs_io_private *priv, struct abs_io *io)
  * Compute S3 authorization hash using secret access key and add Authorization and SHA256 hash headers.
  *
  * Note: headers must be unique and not wrapped.
- */
 static int
 abs_io_add_auth(struct abs_io_private *priv, struct abs_io *const io, time_t now, const void *payload, size_t plen)
 {
-    const struct abs_io_conf *const config = priv->config;
+    const struct http_io_conf *const config = priv->config;
 
     // Anything to do?
     if (config->accessId == NULL)
@@ -2711,7 +2705,7 @@ abs_io_add_auth(struct abs_io_private *priv, struct abs_io *const io, time_t now
 static int
 abs_io_add_auth2(struct abs_io_private *priv, struct abs_io *const io, time_t now, const void *payload, size_t plen)
 {
-    const struct abs_io_conf *const config = priv->config;
+    const struct http_io_conf *const config = priv->config;
     const struct curl_slist *header;
     u_char hmac_result[SHA_DIGEST_LENGTH];
     const char *resource;
@@ -2823,7 +2817,7 @@ fail:
 static int
 abs_io_add_auth4(struct abs_io_private *priv, struct abs_io *const io, time_t now, const void *payload, size_t plen)
 {
-    const struct abs_io_conf *const config = priv->config;
+    const struct http_io_conf *const config = priv->config;
     u_char payload_hash[SHA256_DIGEST_LENGTH];
     u_char creq_hash[SHA256_DIGEST_LENGTH];
     u_char hmac_result[SHA256_DIGEST_LENGTH];
@@ -3213,7 +3207,7 @@ url_encode(const char *src, size_t len, char *dst, int buflen, int encode_slash)
  * Create URL for a block, and return pointer to the URL's URI path.
  */
 static void
-abs_io_get_block_url(char *buf, size_t bufsiz, struct abs_io_conf *config, s3b_block_t block_num)
+abs_io_get_block_url(char *buf, size_t bufsiz, struct http_io_conf *config, s3b_block_t block_num)
 {
     char block_hash_buf[S3B_BLOCK_NUM_DIGITS + strlen(BLOCK_HASH_PREFIX_SEPARATOR) + 1];
 
@@ -3231,7 +3225,7 @@ abs_io_get_block_url(char *buf, size_t bufsiz, struct abs_io_conf *config, s3b_b
  * Create URL for the mount token file, and return pointer to the URL's path not including any "/bucket" prefix.
  */
 static void
-abs_io_get_mount_token_file_url(char *buf, size_t bufsiz, struct abs_io_conf *config)
+abs_io_get_mount_token_file_url(char *buf, size_t bufsiz, struct http_io_conf *config)
 {
     if (config->vhost)
         snvprintf(buf, bufsiz, "%s%s%s", config->baseURL, config->prefix, MOUNT_TOKEN_FILE);
@@ -3265,7 +3259,7 @@ abs_io_add_header(struct abs_io_private *priv, struct abs_io *io, const char *fm
 static CURL *
 abs_io_acquire_curl(struct abs_io_private *priv, struct abs_io *io)
 {
-    struct abs_io_conf *const config = priv->config;
+    struct http_io_conf *const config = priv->config;
     struct curl_holder *holder;
     CURL *curl;
 
@@ -3494,7 +3488,7 @@ abs_io_safe_to_cache_curl_handle(CURLcode curl_code, long http_code)
 static void
 abs_io_release_curl(struct abs_io_private *priv, CURL **curlp, int may_cache)
 {
-    struct abs_io_conf *const config = priv->config;
+    struct http_io_conf *const config = priv->config;
     struct curl_holder *holder;
     CURL *const curl = *curlp;
 
@@ -3520,7 +3514,7 @@ abs_io_release_curl(struct abs_io_private *priv, CURL **curlp, int may_cache)
 static int
 abs_io_reader_error_check(struct abs_io *const io, const void *ptr, size_t len)
 {
-    struct abs_io_conf *const config = io->config;
+    struct http_io_conf *const config = io->config;
     char *new_error_payload;
 
     // Get HTTP status, if not done already
@@ -3564,7 +3558,7 @@ abs_io_free_error_payload(struct abs_io *const io)
 static void
 abs_io_log_error_payload(struct abs_io *const io)
 {
-    struct abs_io_conf *const config = io->config;
+    struct http_io_conf *const config = io->config;
 
     if (config->debug_http && io->error_payload_len > 0) {
         (*config->log)(LOG_DEBUG, "HTTP %d status response payload:\n%.*s",
@@ -3673,7 +3667,7 @@ abs_io_crypt(struct abs_io_private *priv, s3b_block_t block_num, int enc, const 
     // Encryption debug
 #if DEBUG_ENCRYPTION
 {
-    struct abs_io_conf *const config = priv->config;
+    struct http_io_conf *const config = priv->config;
     char ivecbuf[sizeof(ivec) * 2 + 1];
     abs_io_prhex(ivecbuf, ivec, sizeof(ivec));
     (*config->log)(LOG_DEBUG, "%sCRYPT: block=%s ivec=0x%s len: %d -> %d", (enc ? "EN" : "DE"), blockbuf, ivecbuf, len, total_len);

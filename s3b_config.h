@@ -42,7 +42,6 @@ struct s3b_config {
     struct fuse_ops_conf        fuse_ops;
     struct zero_cache_conf      zero_cache;
     struct ec_protect_conf      ec_protect;
-    struct abs_io_conf          abs_io;
     struct http_io_conf         http_io;
     struct test_io_conf         test_io;
 

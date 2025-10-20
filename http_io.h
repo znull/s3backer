@@ -34,6 +34,7 @@
  * also delete it here.
  */
 
+struct http_io_conf;
 #include "abs_io.h"
 
 // Upload/download indexes
