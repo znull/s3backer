@@ -61,15 +61,13 @@
 #define ETAG_HEADER                 "ETag"
 #define CONTENT_ENCODING_ENCRYPT    "encrypt"
 #define MD5_HEADER                  "Content-MD5"
-#define ACL_HEADER                  "x-amz-acl"
+#define VERSION_HEADER              "x-ms-version"
+#define BLOBTYPE_HEADER             "x-ms-blob-type"
 #define CONTENT_SHA256_HEADER       "x-amz-content-sha256"
-#define SSE_HEADER                  "x-amz-server-side-encryption"
-#define SSE_KEY_ID_HEADER           "x-amz-server-side-encryption-aws-kms-key-id"
-#define STORAGE_CLASS_HEADER        "x-amz-storage-class"
-#define FILE_SIZE_HEADER            "x-amz-meta-s3backer-filesize"
-#define BLOCK_SIZE_HEADER           "x-amz-meta-s3backer-blocksize"
-#define MOUNT_TOKEN_HEADER          "x-amz-meta-s3backer-mount-token"
-#define HMAC_HEADER                 "x-amz-meta-s3backer-hmac"
+#define FILE_SIZE_HEADER            "x-ms-meta-s3backer_filesize"
+#define BLOCK_SIZE_HEADER           "x-ms-meta-s3backer_blocksize"
+#define MOUNT_TOKEN_HEADER          "x-ms-meta-s3backer_mount_token"
+#define HMAC_HEADER                 "x-ms-meta-s3backer_hmac"
 #define IF_MATCH_HEADER             "If-Match"
 #define IF_NONE_MATCH_HEADER        "If-None-Match"
 
@@ -146,18 +144,6 @@
 #define S3_SERVICE_NAME             "s3"
 #define SIGNATURE_TERMINATOR        "aws4_request"
 #define SECURITY_TOKEN_HEADER       "x-amz-security-token"
-
-// EC2 IAM stuff
-#define EC2_IAM_TOKEN_REQ_URL           "http://169.254.169.254/latest/api/token"
-#define EC2_IAM_TOKEN_REQ_TTL_HEADER    "X-aws-ec2-metadata-token-ttl-seconds"
-#define EC2_IAM_TOKEN_REQ_TTL_SECONDS   21600
-#define EC2_IAM_META_DATA_URLBASE       "http://169.254.169.254/latest/meta-data/iam/security-credentials/"
-#define EC2_IAM_META_DATA_TOKEN_HEADER  "X-aws-ec2-metadata-token"
-
-// EC2 IAM JSON response fields
-#define EC2_IAM_META_DATA_ACCESSID  "AccessKeyId"
-#define EC2_IAM_META_DATA_ACCESSKEY "SecretAccessKey"
-#define EC2_IAM_META_DATA_TOKEN     "Token"
 
 // TCP keep-alive
 #define TCP_KEEP_ALIVE_IDLE         200
@@ -309,18 +295,11 @@ static abs_io_curl_prepper_t abs_io_head_prepper;
 static abs_io_curl_prepper_t abs_io_read_prepper;
 static abs_io_curl_prepper_t abs_io_write_prepper;
 static abs_io_curl_prepper_t abs_io_xml_prepper;
-//static abs_io_curl_prepper_t abs_io_iamcreds_token_prepper;
-//static abs_io_curl_prepper_t abs_io_iamcreds_prepper;
 
 // S3 REST API functions
 static void abs_io_get_block_url(char *buf, size_t bufsiz, struct http_io_conf *config, s3b_block_t block_num);
 static void abs_io_get_mount_token_file_url(char *buf, size_t bufsiz, struct http_io_conf *config);
-//static int abs_io_add_auth(struct abs_io_private *priv, struct abs_io *io, time_t now, const void *payload, size_t plen);
-//static int abs_io_add_auth2(struct abs_io_private *priv, struct abs_io *io, time_t now, const void *payload, size_t plen);
-//static int abs_io_add_auth4(struct abs_io_private *priv, struct abs_io *io, time_t now, const void *payload, size_t plen);
 static size_t url_encode(const char *src, size_t len, char *dst, int buflen, int encode_slash);
-//static void digest_url_encoded(EVP_MD_CTX* hash_ctx, const char *data, size_t len, int encode_slash);
-//static char *canonicalize_query_string(const char *query, size_t len);
 
 // Block survey functions
 static int abs_io_list_blocks_range(struct abs_io_private *priv,
@@ -365,13 +344,10 @@ static void abs_io_base64_encode(char *buf, size_t bufsiz, const void *data, siz
 static u_int abs_io_crypt(struct abs_io_private *priv,
     s3b_block_t block_num, int enc, const u_char *src, u_int len, u_char *dst, u_int dmax);
 static void abs_io_authsig(struct abs_io_private *priv, s3b_block_t block_num, const u_char *src, u_int len, u_char *hmac);
-static void update_hmac_from_header(struct hmac_ctx *ctx, struct abs_io *io,
-  const char *name, int value_only, char *sigbuf, size_t sigbuflen);
 static s3b_block_t abs_io_block_hash_prefix(s3b_block_t block_num);
 static int abs_io_parse_hex(const char *str, u_char *buf, u_int nbytes);
 static int abs_io_parse_hex_block_num(const char *string, s3b_block_t *block_nump);
 static void abs_io_prhex(char *buf, const u_char *data, size_t len);
-static int abs_io_header_name_sort(const void *ptr1, const void *ptr2);
 static int abs_io_parse_header(struct abs_io *io, const char *input,
     const char *header, int num_conversions, const char *fmt, ...);
 static void abs_io_init_io(struct abs_io_private *priv, struct abs_io *io, const char *method, const char *url);
@@ -525,10 +501,6 @@ abs_io_create(struct http_io_conf *config)
     // Initialize cURL
     curl_global_init(CURL_GLOBAL_ALL);
 
-    // Initialize IAM credentials
-    if (config->ec2iam_role != NULL && (r = update_iam_credentials(priv)) != 0)
-        goto fail7;
-
     // Take ownership of non-zero block bitmap
     priv->non_zero = config->nonzero_bitmap;
     config->nonzero_bitmap = NULL;
@@ -536,7 +508,6 @@ abs_io_create(struct http_io_conf *config)
     // Done
     return s3b;
 
-fail7:
     while ((holder = LIST_FIRST(&priv->curls)) != NULL) {
         curl_easy_cleanup(holder->curl);
         LIST_REMOVE(holder, link);
@@ -1165,23 +1136,7 @@ abs_io_block_hash_prefix(s3b_block_t block_num)
 static int
 abs_io_create_threads(struct s3backer_store *s3b)
 {
-    struct abs_io_private *const priv = s3b->data;
-    struct abs_io_conf *const config = priv->config;
-    int r = 0;
-
-    // Start IAM updater thread if appropriate
-    pthread_mutex_lock(&priv->mutex);
-    if (config->ec2iam_role != NULL) {
-        assert(!priv->iam_thread_alive);
-        if ((r = pthread_create(&priv->iam_thread, NULL, update_iam_credentials_main, priv)) == 0)
-            priv->iam_thread_alive = 1;
-        else
-            (*config->log)(LOG_ERR, "failed to create IAM updater thread: %s", strerror(r));
-    }
-    CHECK_RETURN(pthread_mutex_unlock(&priv->mutex));
-
-    // Done
-    return r;
+    return 0;
 }
 
 static int
@@ -1300,21 +1255,7 @@ abs_io_set_mount_token(struct s3backer_store *s3b, int32_t *old_valuep, int32_t 
 
             // Add Mount-Token header
             abs_io_add_header(priv, &io, "%s: %08x", MOUNT_TOKEN_HEADER, (int)new_value);
-
-            // Add ACL header
-            abs_io_add_header(priv, &io, "%s: %s", ACL_HEADER, config->accessType);
         }
-
-        // Add Server Side Encryption header(s) (if needed)
-        if (config->sse != NULL && new_value != 0) {
-            abs_io_add_header(priv, &io, "%s: %s", SSE_HEADER, config->sse);
-            if (strcmp(config->sse, SSE_AWS_KMS) == 0)
-                abs_io_add_header(priv, &io, "%s: %s", SSE_KEY_ID_HEADER, config->sse_key_id);
-        }
-
-        // Add storage class header (if needed)
-        if (config->storage_class != NULL)
-            abs_io_add_header(priv, &io, "%s: %s", STORAGE_CLASS_HEADER, config->storage_class);
 
         // Perform operation to set or clear mount token
         r = abs_io_perform_io(priv, &io, abs_io_write_prepper);
@@ -1325,227 +1266,6 @@ done:
     curl_slist_free_all(io.headers);
     return r;
 }
-
-static int
-update_iam_credentials(struct abs_io_private *const priv)
-{
-    struct abs_io_conf *const config = priv->config;
-
-    // If using IMDSv2, get an auth token first
-    if (config->ec2iam_imdsv2) {
-        struct abs_io io;
-        char tokenbuf[1024];
-        size_t buflen;
-        int r;
-
-        // Initialize I/O info
-        abs_io_init_io(priv, &io, HTTP_PUT, EC2_IAM_TOKEN_REQ_URL);
-        io.dest = tokenbuf;
-        io.buf_size = sizeof(tokenbuf);
-
-        // Add TTL header
-        abs_io_add_header(priv, &io, "%s: %d", EC2_IAM_TOKEN_REQ_TTL_HEADER, EC2_IAM_TOKEN_REQ_TTL_SECONDS);
-
-        // Perform operation
-        (*config->log)(LOG_INFO, "acquiring EC2 IAM IMDSv2 auth token from %s", io.url);
-        if ((r = abs_io_perform_io(priv, &io, abs_io_iamcreds_token_prepper)) != 0) {
-            (*config->log)(LOG_ERR, "failed to acquire EC2 IAM IMDSv2 auth token from %s: %s", io.url, strerror(r));
-            return r;
-        }
-
-        // Determine how many bytes we read and NUL-terminate result
-        buflen = io.buf_size - io.bufs.rdremain;
-        if (buflen > sizeof(tokenbuf) - 1)
-            buflen = sizeof(tokenbuf) - 1;
-        tokenbuf[buflen] = '\0';
-
-#if DEBUG_AUTHENTICATION
-        (*config->log)(LOG_DEBUG, "ec2iam_imdsv2: got auth token \"%s\"", tokenbuf);
-#endif
-
-        // Proceed with token (IMDSv2)
-        return update_iam_credentials_with_token(priv, tokenbuf);
-    } else
-
-    // Proceed witout token (IMDSv1)
-    return update_iam_credentials_with_token(priv, NULL);
-}
-
-static int
-update_iam_credentials_with_token(struct abs_io_private *const priv, const char *token)
-{
-    struct abs_io_conf *const config = priv->config;
-    char *urlbuf;
-    struct abs_io io;
-    char buf[2048] = { '\0' };
-    char *access_id = NULL;
-    char *access_key = NULL;
-    char *iam_token = NULL;
-    size_t buflen;
-    int r;
-
-    // Build URL
-    if (asprintf(&urlbuf, "%s%s", EC2_IAM_META_DATA_URLBASE, config->ec2iam_role) == -1) {
-        r = errno;
-        (*config->log)(LOG_ERR, "%s: asprintf() failed: %s", "update_iam_credentials", strerror(r));
-        return r;
-    }
-
-    // Initialize I/O info
-    abs_io_init_io(priv, &io, HTTP_GET, urlbuf);
-    io.dest = buf;
-    io.buf_size = sizeof(buf);
-
-    // Add token header, if any
-    if (token != NULL)
-        abs_io_add_header(priv, &io, "%s: %s", EC2_IAM_META_DATA_TOKEN_HEADER, token);
-
-    // Perform operation
-    (*config->log)(LOG_INFO, "acquiring EC2 IAM credentials from %s", io.url);
-    if ((r = abs_io_perform_io(priv, &io, abs_io_iamcreds_prepper)) != 0) {
-        switch (r) {
-        case ENOENT:
-            (*config->log)(LOG_ERR, "EC2 IAM credentials \"%s\" not found", config->ec2iam_role);
-            break;
-        default:
-            (*config->log)(LOG_ERR, "failed to acquire EC2 IAM credentials from %s: %s", io.url, strerror(r));
-            break;
-        }
-        free(urlbuf);
-        return r;
-    }
-
-    // Determine how many bytes we read
-    buflen = io.buf_size - io.bufs.rdremain;
-    if (buflen > sizeof(buf) - 1)
-        buflen = sizeof(buf) - 1;
-    buf[buflen] = '\0';
-
-    // Find credentials in JSON response
-    if ((access_id = parse_json_field(priv, buf, EC2_IAM_META_DATA_ACCESSID)) == NULL
-      || (access_key = parse_json_field(priv, buf, EC2_IAM_META_DATA_ACCESSKEY)) == NULL
-      || (iam_token = parse_json_field(priv, buf, EC2_IAM_META_DATA_TOKEN)) == NULL) {
-        (*config->log)(LOG_ERR, "failed to extract EC2 IAM credentials from response: %s", strerror(errno));
-        free(access_id);
-        free(access_key);
-        free(urlbuf);
-        return EINVAL;
-    }
-
-    // Update credentials
-    pthread_mutex_lock(&priv->mutex);
-    free(config->accessId);
-    free(config->accessKey);
-    free(config->iam_token);
-    config->accessId = access_id;
-    config->accessKey = access_key;
-    config->iam_token = iam_token;
-    CHECK_RETURN(pthread_mutex_unlock(&priv->mutex));
-    (*config->log)(LOG_INFO, "successfully updated EC2 IAM credentials from %s", io.url);
-    free(urlbuf);
-
-    // Done
-    return 0;
-}
-
-static int
-abs_io_iamcreds_token_prepper(struct abs_io_private *const priv, CURL *curl, struct abs_io *io)
-{
-    memset(&io->bufs, 0, sizeof(io->bufs));
-    io->bufs.rdremain = io->buf_size;
-    io->bufs.rddata = io->dest;
-    io->bufs.wrremain = 0;                  // We do a "PUT" but we don't actually send anything
-    io->bufs.wrdata = NULL;
-    if (!abs_io_curl_setopt_ptr(priv, curl, CURLOPT_READFUNCTION, abs_io_curl_writer)
-      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_READDATA, io)
-      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_WRITEFUNCTION, abs_io_curl_reader)
-      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_WRITEDATA, io)
-      || !abs_io_curl_setopt_off(priv, curl, CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)io->buf_size)
-      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_CUSTOMREQUEST, io->method)
-      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_HTTPHEADER, io->headers)
-      || !abs_io_curl_setopt_long(priv, curl, CURLOPT_UPLOAD, 1)
-      || !abs_io_curl_setopt_off(priv, curl, CURLOPT_INFILESIZE_LARGE, (curl_off_t)0))
-        return 0;
-    return 1;
-}
-
-static void *
-update_iam_credentials_main(void *arg)
-{
-    struct abs_io_private *const priv = arg;
-
-    while (!priv->iam_thread_shutdown) {
-
-        // Sleep for five minutes, or until woken up by pthread_cancel()
-        sleep(300);
-
-        // Shutting down?
-        if (priv->iam_thread_shutdown)
-            break;
-
-        // Attempt to update credentials
-        update_iam_credentials(priv);
-    }
-
-    // Done
-    return NULL;
-}
-
-static char *
-parse_json_field(struct abs_io_private *priv, const char *json, const char *field)
-{
-    struct http_io_conf *const config = priv->config;
-    regmatch_t match[2];
-    regex_t regex;
-    char buf[128];
-    char *value;
-    size_t vlen;
-    int r;
-
-    snvprintf(buf, sizeof(buf), "\"%s\"[[:space:]]*:[[:space:]]*\"([^\"]+)\"", field);
-    memset(&regex, 0, sizeof(regex));
-    if ((r = regcomp(&regex, buf, REG_EXTENDED)) != 0) {
-        regerror(r, &regex, buf, sizeof(buf));
-        (*config->log)(LOG_INFO, "regex compilation failed: %s", buf);
-        errno = EINVAL;
-        return NULL;
-    }
-    if ((r = regexec(&regex, json, sizeof(match) / sizeof(*match), match, 0)) != 0) {
-        regerror(r, &regex, buf, sizeof(buf));
-        (*config->log)(LOG_INFO, "failed to find JSON field \"%s\" in credentials response: %s", field, buf);
-        regfree(&regex);
-        errno = EINVAL;
-        return NULL;
-    }
-    regfree(&regex);
-    vlen = match[1].rm_eo - match[1].rm_so;
-    if ((value = malloc(vlen + 1)) == NULL) {
-        r = errno;
-        (*config->log)(LOG_INFO, "malloc: %s", strerror(r));
-        errno = r;
-        return NULL;
-    }
-    memcpy(value, json + match[1].rm_so, vlen);
-    value[vlen] = '\0';
-    return value;
-}
-
-static int
-abs_io_iamcreds_prepper(struct abs_io_private *const priv, CURL *curl, struct abs_io *io)
-{
-    memset(&io->bufs, 0, sizeof(io->bufs));
-    io->bufs.rdremain = io->buf_size;
-    io->bufs.rddata = io->dest;
-    if (!abs_io_curl_setopt_ptr(priv, curl, CURLOPT_WRITEFUNCTION, abs_io_curl_reader)
-      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_WRITEDATA, io)
-      || !abs_io_curl_setopt_off(priv, curl, CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)io->buf_size)
-      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_HTTPHEADER, io->headers)
-      || !abs_io_curl_setopt_ptr(priv, curl, CURLOPT_ACCEPT_ENCODING, "")
-      || !abs_io_curl_setopt_long(priv, curl, CURLOPT_HTTP_CONTENT_DECODING, 0))
-        return 0;
-    return 1;
-}
-*/
 
 static int
 abs_io_read_block(struct s3backer_store *const s3b, s3b_block_t block_num, void *dest,
@@ -1994,10 +1714,6 @@ abs_io_write_block(struct s3backer_store *const s3b, s3b_block_t block_num, cons
         abs_io_add_header(priv, &io, "%s: %s", MD5_HEADER, md5buf);
     }
 
-    // Add ACL header (PUT only)
-    if (src != NULL)
-        abs_io_add_header(priv, &io, "%s: %s", ACL_HEADER, config->accessType);
-
     // Add file size meta-data to zero'th block
     if (src != NULL && block_num == 0) {
         abs_io_add_header(priv, &io, "%s: %u", BLOCK_SIZE_HEADER, config->block_size);
@@ -2007,17 +1723,6 @@ abs_io_write_block(struct s3backer_store *const s3b, s3b_block_t block_num, cons
     // Add signature header (if encrypting)
     if (src != NULL && config->encryption != NULL)
         abs_io_add_header(priv, &io, "%s: \"%s\"", HMAC_HEADER, hmacbuf);
-
-    // Add Server Side Encryption header(s) (if needed)
-    if (config->sse != NULL && src != NULL) {
-        abs_io_add_header(priv, &io, "%s: %s", SSE_HEADER, config->sse);
-        if (strcmp(config->sse, SSE_AWS_KMS) == 0)
-            abs_io_add_header(priv, &io, "%s: %s", SSE_KEY_ID_HEADER, config->sse_key_id);
-    }
-
-    // Add storage class header (if needed)
-    if (config->storage_class != NULL)
-        abs_io_add_header(priv, &io, "%s: %s", STORAGE_CLASS_HEADER, config->storage_class);
 
     // Perform operation
     r = abs_io_perform_io(priv, &io, abs_io_write_prepper);
@@ -2622,6 +2327,8 @@ abs_io_add_data_and_auth_headers(struct abs_io_private *priv, struct abs_io *io)
         CONTENT_SHA256_HEADER,
         HTTP_DATE_HEADER,
         SECURITY_TOKEN_HEADER,
+        VERSION_HEADER,
+        BLOBTYPE_HEADER,
         NULL
     };
     struct abs_io_conf *const config = priv->config;
@@ -2668,512 +2375,21 @@ abs_io_add_data_and_auth_headers(struct abs_io_private *priv, struct abs_io *io)
             return r;
     }
 
+    /*
     // Add Authorization header
     if ((r = abs_io_add_auth(priv, io, now, io->src, io->src != NULL ? io->buf_size : 0)) != 0)
+        return r;
+    */
+
+    // Add Version header
+    if ((r = abs_io_add_header(priv, io, "%s: %s", VERSION_HEADER, "2025-11-05")) != 0)
+        return r;
+
+    if ((r = abs_io_add_header(priv, io, "%s: %s", BLOBTYPE_HEADER, "BlockBlob")) != 0)
         return r;
 
     // Done
     return 0;
-}
-
-/*
- * Compute S3 authorization hash using secret access key and add Authorization and SHA256 hash headers.
- *
- * Note: headers must be unique and not wrapped.
-static int
-abs_io_add_auth(struct abs_io_private *priv, struct abs_io *const io, time_t now, const void *payload, size_t plen)
-{
-    const struct http_io_conf *const config = priv->config;
-
-    // Anything to do?
-    if (config->accessId == NULL)
-        return 0;
-
-    // Which auth version?
-    if (strcmp(config->authVersion, AUTH_VERSION_AWS2) == 0)
-        return abs_io_add_auth2(priv, io, now, payload, plen);
-    if (strcmp(config->authVersion, AUTH_VERSION_AWS4) == 0)
-        return abs_io_add_auth4(priv, io, now, payload, plen);
-
-    // Oops
-    return EINVAL;
-}
-
-/**
- * AWS verison 2 authentication
- */
-static int
-abs_io_add_auth2(struct abs_io_private *priv, struct abs_io *const io, time_t now, const void *payload, size_t plen)
-{
-    const struct http_io_conf *const config = priv->config;
-    const struct curl_slist *header;
-    u_char hmac_result[SHA_DIGEST_LENGTH];
-    const char *resource;
-    char **amz_hdrs = NULL;
-    char access_id[128];
-    char access_key[128];
-    char authbuf[200];
-#if DEBUG_AUTHENTICATION
-    char sigbuf[1024];
-    char hmac_buf[SHA_DIGEST_LENGTH * 2 + 1];
-#else
-    char sigbuf[1];
-#endif
-    int num_amz_hdrs;
-    const char *qmark;
-    size_t resource_len;
-    struct hmac_ctx* hmac_ctx = NULL;
-    int i;
-    int r;
-
-    // Snapshot current credentials
-    pthread_mutex_lock(&priv->mutex);
-    snvprintf(access_id, sizeof(access_id), "%s", config->accessId);
-    snvprintf(access_key, sizeof(access_key), "%s", config->accessKey);
-    CHECK_RETURN(pthread_mutex_unlock(&priv->mutex));
-
-    // Initialize HMAC
-    if ((hmac_ctx = hmac_new_sha1(priv->hmac, (const u_char *)access_key, strlen(access_key))) == NULL) {
-        r = errno;
-        goto fail;
-    }
-
-#if DEBUG_AUTHENTICATION
-    *sigbuf = '\0';
-#endif
-
-    // Sign initial stuff
-    hmac_update(hmac_ctx, (const u_char *)io->method, strlen(io->method));
-    hmac_update(hmac_ctx, (const u_char *)"\n", 1);
-#if DEBUG_AUTHENTICATION
-    snvprintf(sigbuf + strlen(sigbuf), sizeof(sigbuf) - strlen(sigbuf), "%s\n", io->method);
-#endif
-    update_hmac_from_header(hmac_ctx, io, MD5_HEADER, 1, sigbuf, sizeof(sigbuf));
-    update_hmac_from_header(hmac_ctx, io, CTYPE_HEADER, 1, sigbuf, sizeof(sigbuf));
-    update_hmac_from_header(hmac_ctx, io, HTTP_DATE_HEADER, 1, sigbuf, sizeof(sigbuf));
-
-    // Get x-amz headers sorted by name
-    for (header = io->headers, num_amz_hdrs = 0; header != NULL; header = header->next) {
-        if (strncmp(header->data, "x-amz", 5) == 0)
-            num_amz_hdrs++;
-    }
-    if ((amz_hdrs = malloc(num_amz_hdrs * sizeof(*amz_hdrs))) == NULL) {
-        r = errno;
-        goto fail;
-    }
-    for (header = io->headers, i = 0; header != NULL; header = header->next) {
-        if (strncmp(header->data, "x-amz", 5) == 0)
-            amz_hdrs[i++] = header->data;
-    }
-    assert(i == num_amz_hdrs);
-    qsort(amz_hdrs, num_amz_hdrs, sizeof(*amz_hdrs), abs_io_header_name_sort);
-
-    // Sign x-amz headers (in sorted order)
-    for (i = 0; i < num_amz_hdrs; i++)
-        update_hmac_from_header(hmac_ctx, io, amz_hdrs[i], 0, sigbuf, sizeof(sigbuf));
-
-    // Get resource
-    resource = config->vhost ? io->url + strlen(config->baseURL) - 1 : io->url + strlen(config->baseURL) + strlen(config->bucket);
-    resource_len = (qmark = strchr(resource, '?')) != NULL ? qmark - resource : strlen(resource);
-
-    // Sign final stuff
-    hmac_update(hmac_ctx, (const u_char *)"/", 1);
-    hmac_update(hmac_ctx, (const u_char *)config->bucket, strlen(config->bucket));
-    hmac_update(hmac_ctx, (const u_char *)resource, resource_len);
-#if DEBUG_AUTHENTICATION
-    snvprintf(sigbuf + strlen(sigbuf), sizeof(sigbuf) - strlen(sigbuf), "/%s%.*s", config->bucket, (int)resource_len, resource);
-#endif
-
-    // Finish up
-    hmac_final(hmac_ctx, hmac_result);
-
-    // Base64-encode result
-    abs_io_base64_encode(authbuf, sizeof(authbuf), hmac_result, sizeof(hmac_result));
-
-#if DEBUG_AUTHENTICATION
-    (*config->log)(LOG_DEBUG, "auth: string to sign:\n%s", sigbuf);
-    abs_io_prhex(hmac_buf, hmac_result, sizeof(hmac_result));
-    (*config->log)(LOG_DEBUG, "auth: signature hmac = %s", hmac_buf);
-    (*config->log)(LOG_DEBUG, "auth: signature hmac base64 = %s", authbuf);
-#endif
-
-    // Add auth header
-    abs_io_add_header(priv, io, "%s: AWS %s:%s", AUTH_HEADER, access_id, authbuf);
-
-    // Done
-    r = 0;
-
-fail:
-    // Clean up
-    if (amz_hdrs != NULL)
-        free(amz_hdrs);
-    hmac_free(hmac_ctx);
-    return r;
-}
-
-/**
- * AWS verison 4 authentication
- */
-static int
-abs_io_add_auth4(struct abs_io_private *priv, struct abs_io *const io, time_t now, const void *payload, size_t plen)
-{
-    const struct http_io_conf *const config = priv->config;
-    u_char payload_hash[SHA256_DIGEST_LENGTH];
-    u_char creq_hash[SHA256_DIGEST_LENGTH];
-    u_char hmac_result[SHA256_DIGEST_LENGTH];
-    u_int payload_hash_len;
-    u_int creq_hash_len;
-    char payload_hash_buf[SHA256_DIGEST_LENGTH * 2 + 1];
-    char creq_hash_buf[SHA256_DIGEST_LENGTH * 2 + 1];
-    char hmac_buf[SHA256_DIGEST_LENGTH * 2 + 1];
-    const struct curl_slist *hdr;
-    char **sorted_hdrs = NULL;
-    char *header_names = NULL;
-    const char *host;
-    size_t host_len;
-    const char *uripath;
-    size_t uripath_len;
-    const char *query_params;
-    size_t query_params_len;
-    u_int header_names_length;
-    u_int num_sorted_hdrs;
-    EVP_MD_CTX* hash_ctx;
-    struct hmac_ctx* hmac_ctx = NULL;
-#if DEBUG_AUTHENTICATION
-    char sigbuf[1024];
-#endif
-    char hosthdr[128];
-    char datebuf[DATE_BUF_SIZE];
-    char access_id[128];
-    char access_key[128];
-    char *iam_token = NULL;
-    char *cquery;
-    struct tm tm;
-    char *p;
-    int r;
-    int i;
-
-    // Initialize
-    hash_ctx = EVP_MD_CTX_new();
-    assert(hash_ctx != NULL);
-
-    // Snapshot current credentials
-    pthread_mutex_lock(&priv->mutex);
-    snvprintf(access_id, sizeof(access_id), "%s", config->accessId);
-    snvprintf(access_key, sizeof(access_key), "%s%s", ACCESS_KEY_PREFIX, config->accessKey);
-    if (config->iam_token != NULL && (iam_token = strdup(config->iam_token)) == NULL) {
-        r = errno;
-        CHECK_RETURN(pthread_mutex_unlock(&priv->mutex));
-        (*config->log)(LOG_ERR, "%s: strdup: %s", "abs_io_add_auth4", strerror(r));
-        goto fail;
-    }
-    CHECK_RETURN(pthread_mutex_unlock(&priv->mutex));
-
-    // Extract host, URI path, and query parameters from URL
-    if ((p = strchr(io->url, ':')) == NULL || *++p != '/' || *++p != '/'
-      || (host = p + 1) == NULL || (uripath = strchr(host, '/')) == NULL) {
-        r = EINVAL;
-        free(iam_token);
-        goto fail;
-    }
-    host_len = uripath - host;
-    if ((p = strchr(uripath, '?')) != NULL) {
-        uripath_len = p - uripath;
-        query_params = p + 1;
-        query_params_len = strlen(query_params);
-    } else {
-        uripath_len = strlen(uripath);
-        query_params = NULL;
-        query_params_len = 0;
-    }
-
-    // Format date
-    strftime(datebuf, sizeof(datebuf), AWS_DATE_BUF_FMT, gmtime_r(&now, &tm));
-
-/****** Hash Payload and Add Header ******/
-
-    EVP_DigestInit_ex(hash_ctx, EVP_sha256(), NULL);
-    if (payload != NULL)
-        EVP_DigestUpdate(hash_ctx, payload, plen);
-    EVP_DigestFinal_ex(hash_ctx, payload_hash, &payload_hash_len);
-    abs_io_prhex(payload_hash_buf, payload_hash, payload_hash_len);
-
-    abs_io_add_header(priv, io, "%s: %s", CONTENT_SHA256_HEADER, payload_hash_buf);
-
-/****** Add IAM security token header (if any) ******/
-
-    if (iam_token != NULL && *iam_token != '\0') {
-        abs_io_add_header(priv, io, "%s: %s", SECURITY_TOKEN_HEADER, iam_token);
-        free(iam_token);
-    }
-
-/****** Create Hashed Canonical Request ******/
-
-#if DEBUG_AUTHENTICATION
-    *sigbuf = '\0';
-#endif
-
-    // Reset hash
-    EVP_DigestInit_ex(hash_ctx, EVP_sha256(), NULL);
-
-    // Sort headers by (lowercase) name; add "Host" header manually - special case because cURL adds it, not us
-    snvprintf(hosthdr, sizeof(hosthdr), "host:%.*s", (int)host_len, host);
-    for (num_sorted_hdrs = 1, hdr = io->headers; hdr != NULL; hdr = hdr->next)
-        num_sorted_hdrs++;
-    if ((sorted_hdrs = malloc(num_sorted_hdrs * sizeof(*sorted_hdrs))) == NULL) {
-        r = errno;
-        goto fail;
-    }
-    sorted_hdrs[0] = hosthdr;
-    for (i = 1, hdr = io->headers; hdr != NULL; hdr = hdr->next)
-        sorted_hdrs[i++] = hdr->data;
-    assert(i == num_sorted_hdrs);
-    qsort(sorted_hdrs, num_sorted_hdrs, sizeof(*sorted_hdrs), abs_io_header_name_sort);
-
-    // Request method
-    EVP_DigestUpdate(hash_ctx, (const u_char *)io->method, strlen(io->method));
-    EVP_DigestUpdate(hash_ctx, (const u_char *)"\n", 1);
-#if DEBUG_AUTHENTICATION
-    snvprintf(sigbuf + strlen(sigbuf), sizeof(sigbuf) - strlen(sigbuf), "%s\n", io->method);
-#endif
-
-    // Canonical URI
-    digest_url_encoded(hash_ctx, uripath, uripath_len, 0);
-    EVP_DigestUpdate(hash_ctx, (const u_char *)"\n", 1);
-#if DEBUG_AUTHENTICATION
-    snvprintf(sigbuf + strlen(sigbuf), sizeof(sigbuf) - strlen(sigbuf), "%.*s\n", (int)uripath_len, uripath);
-#endif
-
-    // Canonical query string
-    if ((cquery = canonicalize_query_string(query_params, query_params_len)) == NULL) {
-        r = errno;
-        goto fail;
-    }
-    EVP_DigestUpdate(hash_ctx, (const u_char *)cquery, strlen(cquery));
-    EVP_DigestUpdate(hash_ctx, (const u_char *)"\n", 1);
-#if DEBUG_AUTHENTICATION
-    snvprintf(sigbuf + strlen(sigbuf), sizeof(sigbuf) - strlen(sigbuf), "%s\n", cquery);
-#endif
-    free(cquery);
-
-    // Canonical headers
-    header_names_length = 0;
-    for (i = 0; i < num_sorted_hdrs; i++) {
-        const char *value = sorted_hdrs[i];
-        const char *s;
-        char lcase;
-
-        s = value;
-        do {
-            if (*s == '\0') {
-                r = EINVAL;
-                goto fail;
-            }
-            lcase = tolower(*s);
-            EVP_DigestUpdate(hash_ctx, (const u_char *)&lcase, 1);
-#if DEBUG_AUTHENTICATION
-            snvprintf(sigbuf + strlen(sigbuf), sizeof(sigbuf) - strlen(sigbuf), "%c", lcase);
-#endif
-            header_names_length++;
-        } while (*s++ != ':');
-        while (isspace(*s))
-            s++;
-        EVP_DigestUpdate(hash_ctx, (const u_char *)s, strlen(s));
-        EVP_DigestUpdate(hash_ctx, (const u_char *)"\n", 1);
-#if DEBUG_AUTHENTICATION
-        snvprintf(sigbuf + strlen(sigbuf), sizeof(sigbuf) - strlen(sigbuf), "%s\n", s);
-#endif
-    }
-    EVP_DigestUpdate(hash_ctx, (const u_char *)"\n", 1);
-#if DEBUG_AUTHENTICATION
-    snvprintf(sigbuf + strlen(sigbuf), sizeof(sigbuf) - strlen(sigbuf), "\n");
-#endif
-
-    // Signed headers
-    if ((header_names = malloc(header_names_length)) == NULL) {
-        r = errno;
-        goto fail;
-    }
-    p = header_names;
-    for (i = 0; i < num_sorted_hdrs; i++) {
-        const char *value = sorted_hdrs[i];
-        const char *s;
-
-        if (p > header_names)
-            *p++ = ';';
-        for (s = value; *s != '\0' && *s != ':'; s++)
-            *p++ = tolower(*s);
-    }
-    *p++ = '\0';
-    assert(p <= header_names + header_names_length);
-    EVP_DigestUpdate(hash_ctx, (const u_char *)header_names, strlen(header_names));
-    EVP_DigestUpdate(hash_ctx, (const u_char *)"\n", 1);
-#if DEBUG_AUTHENTICATION
-    snvprintf(sigbuf + strlen(sigbuf), sizeof(sigbuf) - strlen(sigbuf), "%s\n", header_names);
-#endif
-
-    // Hashed payload
-    EVP_DigestUpdate(hash_ctx, (const u_char *)payload_hash_buf, strlen(payload_hash_buf));
-#if DEBUG_AUTHENTICATION
-    snvprintf(sigbuf + strlen(sigbuf), sizeof(sigbuf) - strlen(sigbuf), "%s", payload_hash_buf);
-#endif
-
-    // Get canonical request hash as a string
-    EVP_DigestFinal_ex(hash_ctx, creq_hash, &creq_hash_len);
-    abs_io_prhex(creq_hash_buf, creq_hash, creq_hash_len);
-
-#if DEBUG_AUTHENTICATION
-    (*config->log)(LOG_DEBUG, "auth: canonical request:\n%s", sigbuf);
-    (*config->log)(LOG_DEBUG, "auth: canonical request hash = %s", creq_hash_buf);
-#endif
-
-/****** Derive Signing Key ******/
-
-    // Do nested HMAC's
-    if ((hmac_ctx = hmac_new_sha256(priv->hmac, access_key, strlen(access_key))) == NULL) {
-        r = errno;
-        goto fail;
-    }
-#if DEBUG_AUTHENTICATION
-    (*config->log)(LOG_DEBUG, "auth: access_key = \"%s\"", access_key);
-#endif
-    hmac_update(hmac_ctx, (const u_char *)datebuf, 8);
-    hmac_final(hmac_ctx, hmac_result);
-#if DEBUG_AUTHENTICATION
-    abs_io_prhex(hmac_buf, hmac_result, sizeof(hmac_result));
-    (*config->log)(LOG_DEBUG, "auth: HMAC[%.8s] = %s", datebuf, hmac_buf);
-#endif
-    hmac_reset(hmac_ctx, hmac_result, sizeof(hmac_result));
-    hmac_update(hmac_ctx, (const u_char *)config->region, strlen(config->region));
-    hmac_final(hmac_ctx, hmac_result);
-#if DEBUG_AUTHENTICATION
-    abs_io_prhex(hmac_buf, hmac_result, sizeof(hmac_result));
-    (*config->log)(LOG_DEBUG, "auth: HMAC[%s] = %s", config->region, hmac_buf);
-#endif
-    hmac_reset(hmac_ctx, hmac_result, sizeof(hmac_result));
-    hmac_update(hmac_ctx, (const u_char *)S3_SERVICE_NAME, strlen(S3_SERVICE_NAME));
-    hmac_final(hmac_ctx, hmac_result);
-#if DEBUG_AUTHENTICATION
-    abs_io_prhex(hmac_buf, hmac_result, sizeof(hmac_result));
-    (*config->log)(LOG_DEBUG, "auth: HMAC[%s] = %sn", S3_SERVICE_NAME, hmac_buf);
-#endif
-    hmac_reset(hmac_ctx, hmac_result, sizeof(hmac_result));
-    hmac_update(hmac_ctx, (const u_char *)SIGNATURE_TERMINATOR, strlen(SIGNATURE_TERMINATOR));
-    hmac_final(hmac_ctx, hmac_result);
-#if DEBUG_AUTHENTICATION
-    abs_io_prhex(hmac_buf, hmac_result, sizeof(hmac_result));
-    (*config->log)(LOG_DEBUG, "auth: HMAC[%s] = %s", SIGNATURE_TERMINATOR, hmac_buf);
-#endif
-
-/****** Sign the String To Sign ******/
-
-#if DEBUG_AUTHENTICATION
-    *sigbuf = '\0';
-#endif
-    hmac_reset(hmac_ctx, hmac_result, sizeof(hmac_result));
-    hmac_update(hmac_ctx, (const u_char *)SIGNATURE_ALGORITHM, strlen(SIGNATURE_ALGORITHM));
-    hmac_update(hmac_ctx, (const u_char *)"\n", 1);
-#if DEBUG_AUTHENTICATION
-    snvprintf(sigbuf + strlen(sigbuf), sizeof(sigbuf) - strlen(sigbuf), "%s\n", SIGNATURE_ALGORITHM);
-#endif
-    hmac_update(hmac_ctx, (const u_char *)datebuf, strlen(datebuf));
-    hmac_update(hmac_ctx, (const u_char *)"\n", 1);
-#if DEBUG_AUTHENTICATION
-    snvprintf(sigbuf + strlen(sigbuf), sizeof(sigbuf) - strlen(sigbuf), "%s\n", datebuf);
-#endif
-    hmac_update(hmac_ctx, (const u_char *)datebuf, 8);
-    hmac_update(hmac_ctx, (const u_char *)"/", 1);
-    hmac_update(hmac_ctx, (const u_char *)config->region, strlen(config->region));
-    hmac_update(hmac_ctx, (const u_char *)"/", 1);
-    hmac_update(hmac_ctx, (const u_char *)S3_SERVICE_NAME, strlen(S3_SERVICE_NAME));
-    hmac_update(hmac_ctx, (const u_char *)"/", 1);
-    hmac_update(hmac_ctx, (const u_char *)SIGNATURE_TERMINATOR, strlen(SIGNATURE_TERMINATOR));
-    hmac_update(hmac_ctx, (const u_char *)"\n", 1);
-#if DEBUG_AUTHENTICATION
-    snvprintf(sigbuf + strlen(sigbuf), sizeof(sigbuf) - strlen(sigbuf), "%.8s/%s/%s/%s\n",
-      datebuf, config->region, S3_SERVICE_NAME, SIGNATURE_TERMINATOR);
-#endif
-    hmac_update(hmac_ctx, (const u_char *)creq_hash_buf, strlen(creq_hash_buf));
-#if DEBUG_AUTHENTICATION
-    snvprintf(sigbuf + strlen(sigbuf), sizeof(sigbuf) - strlen(sigbuf), "%s", creq_hash_buf);
-#endif
-    hmac_final(hmac_ctx, hmac_result);
-    abs_io_prhex(hmac_buf, hmac_result, sizeof(hmac_result));
-
-#if DEBUG_AUTHENTICATION
-    (*config->log)(LOG_DEBUG, "auth: key to sign:\n%s", sigbuf);
-    (*config->log)(LOG_DEBUG, "auth: signature hmac = %s", hmac_buf);
-#endif
-
-/****** Add Authorization Header ******/
-
-    abs_io_add_header(priv, io, "%s: %s Credential=%s/%.8s/%s/%s/%s, SignedHeaders=%s, Signature=%s",
-      AUTH_HEADER, SIGNATURE_ALGORITHM, access_id, datebuf, config->region, S3_SERVICE_NAME, SIGNATURE_TERMINATOR,
-      header_names, hmac_buf);
-
-    // Done
-    r = 0;
-
-fail:
-    // Clean up
-    if (sorted_hdrs != NULL)
-        free(sorted_hdrs);
-    free(header_names);
-    EVP_MD_CTX_free(hash_ctx);
-    hmac_free(hmac_ctx);
-    return r;
-}
-
-/*
- * Reformat a query string for digest, adding any missing equals signs.
- * NOTE: This assumes that the query string parameters are already sorted.
- * Caller must free the result.
- */
-static char *
-canonicalize_query_string(const char *query, size_t qlen)
-{
-    char *buf;
-    char *bp;
-    size_t i;
-    int saweq;
-
-    if ((buf = malloc(qlen * 2 + 1)) == NULL)
-        return NULL;
-    bp = buf;
-    saweq = 0;
-    for (i = 0; i < qlen; i++) {
-        char c = query[i];
-        switch (c) {
-        case '&':
-            if (!saweq)
-                *bp++ = '=';
-            saweq = 0;
-            break;
-        case '=':
-            if (!saweq)
-                saweq = 1;
-            break;
-        default:
-            break;
-        }
-        *bp++ = c;
-    }
-    if (qlen > 0 && !saweq)
-        *bp++ = '=';
-    *bp++ = '\0';
-    return buf;
-}
-
-/*
- * Add data to digest, but in URL-encoded form.
- */
-static void
-digest_url_encoded(EVP_MD_CTX* hash_ctx, const char *data, size_t len, int encode_slash)
-{
-    char buf[len * 3 + 1];
-
-    len = url_encode(data, len, buf, sizeof(buf), encode_slash);
-    EVP_DigestUpdate(hash_ctx, (const u_char *)buf, len);
 }
 
 /*
@@ -3703,42 +2919,6 @@ abs_io_authsig(struct abs_io_private *priv, s3b_block_t block_num, const u_char 
     hmac_free(ctx);
 }
 
-static void
-update_hmac_from_header(struct hmac_ctx *const ctx, struct abs_io *const io,
-  const char *name, int value_only, char *sigbuf, size_t sigbuflen)
-{
-    const struct curl_slist *header;
-    const char *colon;
-    const char *value;
-    size_t name_len;
-
-    // Find and add header
-    name_len = (colon = strchr(name, ':')) != NULL ? colon - name : strlen(name);
-    for (header = io->headers; header != NULL; header = header->next) {
-        if (strncasecmp(header->data, name, name_len) == 0 && header->data[name_len] == ':') {
-            if (!value_only) {
-                hmac_update(ctx, (const u_char *)header->data, name_len + 1);
-#if DEBUG_AUTHENTICATION
-                snvprintf(sigbuf + strlen(sigbuf), sigbuflen - strlen(sigbuf), "%.*s", (int)name_len + 1, header->data);
-#endif
-            }
-            for (value = header->data + name_len + 1; isspace(*value); value++)
-                ;
-            hmac_update(ctx, (const u_char *)value, strlen(value));
-#if DEBUG_AUTHENTICATION
-            snvprintf(sigbuf + strlen(sigbuf), sigbuflen - strlen(sigbuf), "%s", value);
-#endif
-            break;
-        }
-    }
-
-    // Add newline whether or not header was found
-    hmac_update(ctx, (const u_char *)"\n", 1);
-#if DEBUG_AUTHENTICATION
-    snvprintf(sigbuf + strlen(sigbuf), sigbuflen - strlen(sigbuf), "\n");
-#endif
-}
-
 /*
  * Parse exactly "nbytes" contiguous 2-digit hex bytes.
  * On failure, zero out the buffer and return -1.
@@ -3781,27 +2961,6 @@ abs_io_prhex(char *buf, const u_char *data, size_t len)
         buf[i * 2 + 1] = hexdig[data[i] & 0x0f];
     }
     buf[i * 2] = '\0';
-}
-
-/*
- * Sort two header strings of the form "Foo: Bar" case-insensitively by header name (only).
- */
-static int
-abs_io_header_name_sort(const void *const ptr1, const void *const ptr2)
-{
-    const char *const str1 = *(const char *const *)ptr1;
-    const char *const str2 = *(const char *const *)ptr2;
-    size_t i;
-
-    for (i = 0; str1[i] != '\0' || str2[i] != '\0'; i++) {
-        const int ch1 = str1[i] == ':' ? '\0' : tolower(str1[i]);
-        const int ch2 = str2[i] == ':' ? '\0' : tolower(str2[i]);
-        const int diff = ch1 - ch2;
-
-        if (diff != 0)
-            return diff;
-    }
-    return 0;
 }
 
 static int
