@@ -816,7 +816,7 @@ abs_io_list_blocks_range(struct abs_io_private *priv, s3b_block_t min, s3b_block
 
         // Format URL (note: URL parameters must be in "canonical query string" format for proper authentication)
         url_encode(io.start_after, strlen(io.start_after), start_after_urlencoded, sizeof(start_after_urlencoded), 1);
-        snvprintf(urlbuf, sizeof(urlbuf), "%s%s?%s=%s&%s=%u", config->baseURL, config->vhost ? "" : config->bucket,
+        snvprintf(urlbuf, sizeof(urlbuf), "%s%s?%s=%s&%s=%u", config->baseURL, config->bucket,
           LIST_PARAM_MARKER, start_after_urlencoded, LIST_PARAM_MAX_KEYS, LIST_BLOCKS_CHUNK);
         io.url = urlbuf;
 
@@ -2418,13 +2418,9 @@ abs_io_get_block_url(char *buf, size_t bufsiz, struct http_io_conf *config, s3b_
     char block_hash_buf[S3B_BLOCK_NUM_DIGITS + strlen(BLOCK_HASH_PREFIX_SEPARATOR) + 1];
 
     abs_io_format_block_hash(config->blockHashPrefix, block_hash_buf, sizeof(block_hash_buf), block_num);
-    if (config->vhost) {
-        snvprintf(buf, bufsiz, "%s%s%s%0*jx", config->baseURL,
-          config->prefix, block_hash_buf, S3B_BLOCK_NUM_DIGITS, (uintmax_t)block_num);
-    } else {
-        snvprintf(buf, bufsiz, "%s%s/%s%s%0*jx", config->baseURL,
-          config->bucket, config->prefix, block_hash_buf, S3B_BLOCK_NUM_DIGITS, (uintmax_t)block_num);
-    }
+    snvprintf(buf, bufsiz, "%s%s/%s%s%0*jx?%s", config->baseURL,
+        config->bucket, config->prefix, block_hash_buf, S3B_BLOCK_NUM_DIGITS, (uintmax_t)block_num,
+        config->accessKey);
 }
 
 /*
@@ -2433,10 +2429,7 @@ abs_io_get_block_url(char *buf, size_t bufsiz, struct http_io_conf *config, s3b_
 static void
 abs_io_get_mount_token_file_url(char *buf, size_t bufsiz, struct http_io_conf *config)
 {
-    if (config->vhost)
-        snvprintf(buf, bufsiz, "%s%s%s", config->baseURL, config->prefix, MOUNT_TOKEN_FILE);
-    else
-        snvprintf(buf, bufsiz, "%s%s/%s%s", config->baseURL, config->bucket, config->prefix, MOUNT_TOKEN_FILE);
+    snvprintf(buf, bufsiz, "%s%s/%s%s?%s", config->baseURL, config->bucket, config->prefix, MOUNT_TOKEN_FILE, config->accessKey);
 }
 
 static int
