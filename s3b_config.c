@@ -516,6 +516,11 @@ static const struct fuse_opt option_list[] = {
         .offset=    offsetof(struct s3b_config, password_file),
     },
     {
+        .templ=     "--abs",
+        .offset=    offsetof(struct s3b_config, abs),
+        .value=     1
+    },
+    {
         .templ=     "--test",
         .offset=    offsetof(struct s3b_config, test),
         .value=     1
@@ -1338,7 +1343,7 @@ validate_config(int parse_only)
     }
 
     // Find key in file if not specified explicitly
-    if (config.http_io.accessId == NULL && config.http_io.accessKey != NULL) {
+    if (!config.abs && config.http_io.accessId == NULL && config.http_io.accessKey != NULL) {
         warnx("an \"accessKey\" was specified but no \"accessId\" was specified");
         return -1;
     }
@@ -2192,6 +2197,7 @@ usage(void)
     fprintf(stderr, "\t--%-27s %s\n", "ssl", "Enable SSL");
     fprintf(stderr, "\t--%-27s %s\n", "statsFilename=NAME", "Name of statistics file in filesystem");
     fprintf(stderr, "\t--%-27s %s\n", "storageClass=TYPE", "Specify storage class for written blocks");
+    fprintf(stderr, "\t--%-27s %s\n", "abs", "Run in Azure Block Store mode");
     fprintf(stderr, "\t--%-27s %s\n", "test", "Run in local test mode (bucket is a directory)");
     fprintf(stderr, "\t--%-27s %s\n", "test-delays", "In test mode, introduce random I/O delays");
     fprintf(stderr, "\t--%-27s %s\n", "test-discard", "In test mode, discard data and perform no I/O operations");
